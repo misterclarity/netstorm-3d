@@ -460,7 +460,9 @@ console.log(`energy: ${sites} sites agree with the rules, ${short} of them short
   })();
   if (!(shot > 0 && shot <= 45)) fail(`a Sun Cannon's shot at a Golem took ${shot}`);
 
-  // by height on tiered islands
+  // by height on tiered islands (fire across levels): a shell fired down hits as hard as on the
+  // level, one fired up CLIMB_HIT as hard a level, the Disc Thrower's too; down a gun reaches
+  // HIGH_REACH farther a level
   {
     const ww = fresh(false);
     ww.tiered = true;
@@ -470,11 +472,15 @@ console.log(`energy: ${sites} sites agree with the rules, ${short} of them short
     ww.level[11 * NS.W + 30] = -1;
     ww.level[14 * NS.W + 30] = 1;
     const heights = [NS.hitParts(ww, ice, low).height, NS.hitParts(ww, ice, high).height, NS.hitParts(ww, disc, low).height];
-    if (!near(heights[0], 1.4) || heights[1] !== 1 || heights[2] !== 1) fail(`hits by height: ${heights}`);
+    if (heights.join() !== '1,1,1') fail(`hits by height: ${heights}`);
+    // (level 2 is one level above the guns on level 1)
     ww.level[14 * NS.W + 30] = 2;
-    if (!near(NS.hitParts(ww, ice, high).height, 0.8)) fail(`a hit upward: ${NS.hitParts(ww, ice, high).height}`);
-    const reach = NS.gunReach(ww, ice, 32, low);
-    if (reach !== 38) fail(`reach two levels down: ${reach}`);
+    const up = [NS.hitParts(ww, ice, high).height, NS.hitParts(ww, disc, high).height];
+    if (up.join() !== `${NS.CLIMB_HIT},${NS.CLIMB_HIT}`) fail(`a hit upward: ${up}`);
+    ww.level[14 * NS.W + 30] = 3;
+    if (!near(NS.hitParts(ww, ice, high).height, NS.CLIMB_HIT * NS.CLIMB_HIT)) fail(`a hit two levels up: ${NS.hitParts(ww, ice, high).height}`);
+    const reach = [NS.gunReach(ww, ice, 32, low), NS.gunReach(ww, ice, 32, ww.spawnTransport('sunwalker', 2, 30, 17)), NS.gunReach(ww, ice, 32, high)];
+    if (reach.join() !== '42,37,32') fail(`reach two levels down, one level down, up: ${reach}`);
   }
 
   // Whirligigs at night, a Sun Generator at night
@@ -620,16 +626,16 @@ console.log(`energy: ${sites} sites agree with the rules, ${short} of them short
   if (p.x !== tree[0] - 1 || w.walking.get(p.id).x > tree[0] * S) fail(`a Priest walked into a tree: ${JSON.stringify({ tree, p: [p.x, p.y], s: w.walking.get(p.id) })}`);
 
   // cover
-  const shotAt = (setup, type = 'sunarcher') => {
+  const shotAt = (setup, type = 'sunarcher', off = 7) => {
     const ww = fresh();
-    const [gx, gy] = open(ww, 9);
+    const [gx, gy] = open(ww, off + 2);
     const gun = ww.spawnBuilding(type, NS.ME, gx, gy - 1, 1);
     gun.rising = 0;
-    const walker = ww.spawnTransport('sunwalker', 2, gx + 7, gy);
+    const walker = ww.spawnTransport('sunwalker', 2, gx + off, gy);
     const cover = setup(ww, gun, walker);
     const hp = walker.hp, coverHp = cover?.hp;
     for (let i = 0; i < 12 * NS.TPS; i++) ww.step([]);
-    return { hurt: hp - walker.hp, coverHurt: cover ? coverHp - cover.hp : null, inCover: !!NS.coverFor(ww, gun, walker) };
+    return { hurt: hp - walker.hp, coverHurt: cover ? coverHp - cover.hp : null, inCover: !!NS.coverFor(ww, gun, walker), inShadow: NS.shadowed(ww, gun, walker) };
   };
   const bare = shotAt(() => null);
   const behindGenerator = shotAt((ww, gun, walker) => { const g = ww.spawnBuilding('windbattery', 2, walker.x - 2, walker.y, 0); g.rising = 0; return g; });
@@ -644,15 +650,300 @@ console.log(`energy: ${sites} sites agree with the rules, ${short} of them short
   if (!(bare.hurt > 0) || bare.inCover) fail(`a Golem in the open: ${JSON.stringify(bare)}`);
   if (behindGenerator.hurt !== 0 || !behindGenerator.inCover) fail(`a Golem behind an enemy Generator: ${JSON.stringify(behindGenerator)}`);
   if (behindTree.hurt !== 0 || !behindTree.inCover) fail(`a Golem behind a tree: ${JSON.stringify(behindTree)}`);
-  const fromAbove = shotAt((ww, gun, walker) => {
+  // a level up the gun fires over cover, out of its shadow (fire across levels): a Golem 8 cells out
+  // from the foot of the gun's 3×3 of ground a level up is hit, one 4 cells out is not
+  const above = (off) => shotAt((ww, gun, walker) => {
     ww.tiered = true;
     for (let y = gun.y; y < gun.y + gun.fy; y++) for (let x = gun.x; x < gun.x + gun.fx; x++) ww.level[y * NS.W + x] = 1;
     const g = ww.spawnBuilding('windbattery', NS.ME, walker.x - 2, walker.y, 0);
     g.rising = 0;
     return g;
-  }, 'windarcher');
-  if (!(fromAbove.hurt > 0) || fromAbove.inCover) fail(`a Golem in cover from a gun a level up: ${JSON.stringify(fromAbove)}`);
-  console.log(`walking by hand: ${walked.toFixed(2)} cells in a second, stopped on the hair, ${diag.toFixed(2)} of his pace diagonally, short of the rim and of a tree; cover: a Golem in the open lost ${bare.hurt}, behind a Generator nothing (the Generator ${behindGenerator.coverHurt}), behind a tree nothing, from a level up ${fromAbove.hurt}`);
+  }, 'windarcher', off);
+  const fromAbove = above(11), underneath = above(7);
+  if (!(fromAbove.hurt > 0) || fromAbove.inCover || fromAbove.inShadow) fail(`a Golem in cover from a gun a level up: ${JSON.stringify(fromAbove)}`);
+  if (underneath.hurt !== 0 || !underneath.inShadow) fail(`a Golem in the shadow of a gun a level up: ${JSON.stringify(underneath)}`);
+  console.log(`walking by hand: ${walked.toFixed(2)} cells in a second, stopped on the hair, ${diag.toFixed(2)} of his pace diagonally, short of the rim and of a tree; cover: a Golem in the open lost ${bare.hurt}, behind a Generator nothing (the Generator ${behindGenerator.coverHurt}), behind a tree nothing, from a level up ${fromAbove.hurt} (in its shadow nothing)`);
+}
+
+// Fire across levels on tiered islands (scripts/house-rules.mjs, sim/heights-fire.ts): on one level
+// it plays as a level map, and on a level map no gun keeps an aim. A cliff's shadow reaches 8 cells
+// out a level: a Sun Cannon and a Crossbow on its rim do not hit a Golem 7 cells out from its foot
+// and do one 8 or 9 out. From the same low spot a Disc Thrower cannot touch a gun on an island
+// above it, which cannot touch it either, and wears down a gun on an islet laid off a bridge (one
+// body with it), which cannot answer; nor does an islet beside it shield it, where an island would.
+// Shells fired down stray every 5th one level down (oooox) and every 3rd two levels down (oox, an
+// Ice Cannon's burst shell by shell), as the gun's aim foretells, to the side of the line of fire,
+// where a stray shell harms the friend that stands there. A Golem that steps into the shadow while
+// a shell is on its way is spared. A Golem riding a lift up the cliff is hit (the lift takes it),
+// though at the foot it was in the shadow; a Golem on a bridge above a low Crossbow is hit, on an
+// island above it is not. The playtest settings: an islet's shadow of 8, 6 or 5 cells (an island's
+// stays 8), and a Spell cast from the shadow reaching the cliff or not. A stray shell in flight and
+// the settings go over to the computer's copy of the world.
+{
+  const tiers = () => {
+    const w = NS.createMatchWorld(defs, DATA.maps, DATA.missions, options, { known: [], altarLevel: 1 });
+    w.tiered = true;
+    return w;
+  };
+  // ground on a level (island, or bridge with terrain 2) over [x0, x1) × [y0, y1), in the mission
+  // map's empty north-west corner
+  const ground = (w, x0, y0, x1, y1, level, terrain = 1, owner = 0) => {
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const i = y * NS.W + x; w.terrain[i] = terrain; w.owner[i] = owner; w.links[i] = 0; w.level[i] = level; }
+    w.invalidateTerrain();
+  };
+  // a cliff: an island a level up west of x = 20, its foot a level-0 island east of it
+  const cliff = (w, top = 1, foot = 0, owner = 0) => { ground(w, 10, 10, 20, 30, top, 1, owner); ground(w, 20, 10, 60, 30, foot, 1, owner); };
+  const raise = (w, type, x, y, owner = NS.ME, facing = 1) => { const b = w.spawnBuilding(type, owner, x, y, facing); b.rising = 0; return b; };
+  const playFor = (w, seconds) => { for (let i = 0; i < seconds * NS.TPS; i++) { w.step([]); w.drainEvents(); } };
+  const hardy = (e) => Object.assign(e, { hp: 1e6, hpMax: 1e6 });
+
+  // on one level, as a level map: guns of every kind at Golems and at each other
+  const firefight = (tiered) => {
+    const w = tiers();
+    w.tiered = tiered;
+    ground(w, 10, 10, 70, 40, 0);
+    ['windarcher', 'suncannon', 'raincannon', 'thundercannon', 'sunarcher'].forEach((type, k) => {
+      raise(w, type, 12 + k * 10, 12, NS.ME, 2);
+      raise(w, type, 12 + k * 10, 34, 2, 0);
+      for (let j = 0; j < 4; j++) w.spawnTransport('sunwalker', j % 2 ? NS.ME : 2, 13 + k * 10 + (j % 2), 18 + j * 3);
+    });
+    const fired = new Set();
+    let missed = false;
+    for (let i = 0; i < 40 * NS.TPS; i++) {
+      w.step([]);
+      w.drainEvents();
+      for (const s of w.shots) fired.add(s);
+      missed ||= w.shots.some((s) => 'miss' in s);
+    }
+    return { hash: w.hash(), aim: w.aim.size, missed, fired: fired.size };
+  };
+  const flat = firefight(false), oneLevel = firefight(true);
+  if (flat.hash !== oneLevel.hash || flat.aim || oneLevel.aim || flat.missed || oneLevel.missed || !(flat.fired > 100)) fail(`on one level as on a level map: ${JSON.stringify({ flat, oneLevel })}`);
+
+  // the shadow's edge
+  const edge = (type, gap) => {
+    const w = tiers();
+    cliff(w);
+    const gun = raise(w, type, 17, 18);
+    const mark = w.spawnTransport('sunwalker', 2, 20 + gap, 19), hp = mark.hp;
+    const shadow = NS.shadowed(w, gun, mark);
+    playFor(w, 12);
+    return { shadow, hurt: hp - mark.hp };
+  };
+  for (const type of ['suncannon', 'windarcher']) {
+    const [seven, eight, nine] = [7, 8, 9].map((gap) => edge(type, gap));
+    if (!seven.shadow || seven.hurt !== 0 || eight.shadow || !(eight.hurt > 0) || nine.shadow || !(nine.hurt > 0)) fail(`the shadow's edge for a ${type}: ${JSON.stringify({ seven, eight, nine })}`);
+  }
+  // an enemy building in a cannon's shadow is below its line: it fires over it
+  {
+    const w = tiers();
+    cliff(w);
+    raise(w, 'suncannon', 17, 18);
+    const below = raise(w, 'windbattery', 22, 18, 2), mark = w.spawnTransport('sunwalker', 2, 30, 19), hp = [below.hp, mark.hp];
+    playFor(w, 12);
+    if (below.hp !== hp[0] || !(mark.hp < hp[1])) fail(`a Sun Cannon over an enemy Generator in its shadow: ${JSON.stringify({ generator: hp[0] - below.hp, golem: hp[1] - mark.hp })}`);
+  }
+
+  // an island gun and an islet gun above the same low spot
+  const under = (islet) => {
+    const w = tiers();
+    ground(w, 20, 10, 40, 30, 0);
+    if (islet) {
+      ground(w, 17, 18, 20, 21, 1);
+      ground(w, 8, 19, 17, 20, 1, 2);
+    } else {
+      ground(w, 10, 10, 20, 30, 1);
+    }
+    const high = Object.assign(raise(w, 'suncannon', 17, 18, 2, 1), { islet });
+    const disc = raise(w, 'sunarcher', 21, 18, NS.ME, 3);
+    const hp = [high.hp, disc.hp], shadow = NS.shadowed(w, disc, high), open = NS.openBelow(w, high);
+    playFor(w, 20);
+    return { shadow, open, hurt: hp[0] - high.hp, answered: hp[1] - disc.hp };
+  };
+  const onIsland = under(false), onIslet = under(true);
+  if (!onIsland.shadow || onIsland.open || onIsland.hurt !== 0 || onIsland.answered !== 0) fail(`a Disc Thrower under a gun on an island: ${JSON.stringify(onIsland)}`);
+  if (onIslet.shadow || !onIslet.open || !(onIslet.hurt > 0) || onIslet.answered !== 0) fail(`a Disc Thrower under a gun on an islet: ${JSON.stringify(onIslet)}`);
+  // two side by side: a Sun Cannon below fires past the nearer at the farther, through an islet
+  // of its own side's, not through island
+  const pair = (islet) => {
+    const w = tiers();
+    ground(w, 20, 10, 40, 30, 0);
+    ground(w, 14, 18, 20, 21, 1);
+    ground(w, 4, 19, 14, 20, 1, 2);
+    Object.assign(raise(w, 'windbattery', 17, 18), { islet });
+    const far = Object.assign(raise(w, 'suncannon', 14, 18, 2, 3), { islet: true }), hp = far.hp;
+    raise(w, 'suncannon', 21, 18, NS.ME, 3);
+    playFor(w, 12);
+    return hp - far.hp;
+  };
+  const pastIslet = pair(true), pastIsland = pair(false);
+  if (!(pastIslet > 0) || pastIsland !== 0) fail(`a gun on an islet behind another islet, behind island: ${pastIslet}, ${pastIsland}`);
+
+  // every 5th shell one level down, every 3rd two levels down, as the aim foretells, to the side
+  const pattern = (type, levels, shells) => {
+    const w = tiers();
+    cliff(w, 1, 1 - levels);
+    const gun = raise(w, type, 17, 18);
+    const mark = hardy(w.spawnTransport('sunwalker', 2, levels > 1 ? 37 : 30, 19));
+    const seen = new Set();
+    let marks = '', foretold = '', aside = true;
+    for (let i = 0; i < 60 * NS.TPS && marks.length < shells; i++) {
+      const strays = NS.nextShotStrays(w, gun, mark);
+      w.step([]);
+      w.drainEvents();
+      for (const s of w.shots) {
+        if (s.ricochet || s.gun.id !== gun.id || seen.has(s)) continue;
+        seen.add(s);
+        marks += s.miss ? 'x' : 'o';
+        foretold += strays ? 'x' : 'o';
+        if (s.miss) aside &&= s.x === mark.x && Math.abs(s.y - mark.y) === NS.STRAY_CELLS * levels;
+      }
+    }
+    return { marks, foretold, aside, aim: w.aim.get(gun.id) };
+  };
+  const crossbow = pattern('windarcher', 1, 15), ice = pattern('raincannon', 2, 12);
+  if (crossbow.marks !== 'ooooxooooxoooox' || crossbow.foretold !== crossbow.marks || !crossbow.aside) fail(`a Crossbow's shots one level down: ${JSON.stringify(crossbow)}`);
+  if (ice.marks !== 'ooxooxooxoox' || ice.foretold !== ice.marks || !ice.aside) fail(`an Ice Cannon's shells two levels down: ${JSON.stringify(ice)}`);
+
+  // a stray shell harms a friend that stands where it falls
+  {
+    const w = tiers();
+    cliff(w);
+    const gun = raise(w, 'windarcher', 17, 18);
+    const mark = w.spawnTransport('sunwalker', 2, 30, 19), mates = [w.spawnTransport('sunwalker', NS.ME, 30, 17), w.spawnTransport('sunwalker', NS.ME, 30, 21)];
+    w.aim.set(gun.id, NS.MISS_AT - NS.MISS_POINTS[1]);
+    const hp = [mark, ...mates].map((e) => e.hp);
+    let shell = null;
+    for (let i = 0; i < 10 * NS.TPS && !(shell && !w.shots.includes(shell)); i++) {
+      w.step([]);
+      w.drainEvents();
+      shell ??= w.shots.find((s) => s.gun.id === gun.id) ?? null;
+    }
+    const hurt = [mark, ...mates].map((e, k) => hp[k] - e.hp);
+    if (!shell?.miss || hurt[0] !== 0 || hurt.filter((n) => n > 0).length !== 1) fail(`a stray shell among friends: ${JSON.stringify({ miss: shell?.miss, hurt })}`);
+  }
+
+  // a Golem that steps into the shadow while a shell is on its way is spared; one that steps
+  // elsewhere is struck where it stands
+  const dodge = (to) => {
+    const w = tiers();
+    cliff(w);
+    const gun = raise(w, 'suncannon', 17, 18);
+    const mark = w.spawnTransport('sunwalker', 2, 32, 19);
+    let shell = null;
+    for (let i = 0; i < 12 * NS.TPS && !shell; i++) {
+      w.step([]);
+      w.drainEvents();
+      shell = w.shots.find((s) => s.gun.id === gun.id) ?? null;
+    }
+    const [px, py] = [mark.x, mark.y], hp = mark.hp;
+    mark.x = to;
+    w.moveTransportIndex(mark, px, py);
+    for (let i = 0; i < 5 * NS.TPS && w.shots.includes(shell); i++) { w.step([]); w.drainEvents(); }
+    return { fired: !!shell, shadow: NS.shadowed(w, gun, mark), hurt: hp - mark.hp };
+  };
+  const spared = dodge(23), struck = dodge(29);
+  if (!spared.fired || !spared.shadow || spared.hurt !== 0 || struck.shadow || !(struck.hurt > 0)) fail(`a shell whose target stepped into the shadow: ${JSON.stringify({ spared, struck })}`);
+
+  // a lift up the cliff is in no shadow: its rider is hit from the cliff (the lift takes the hit)
+  let lifted = NS.LIFT_HP;
+  {
+    const w = tiers();
+    ground(w, 10, 10, 20, 30, 1, 1, NS.ME);
+    ground(w, 20, 19, 21, 20, 0, 2, NS.ME);
+    const gun = raise(w, 'windarcher', 15, 18, 2, 1);
+    const rider = w.spawnTransport('sunwalker', NS.ME, 20, 19), hp = rider.hp;
+    const atFoot = NS.shadowed(w, gun, rider);
+    w.step([{ t: 'moveTransport', player: NS.ME, transport: rider.id, x: 19, y: 19 }]);
+    let ticks = 0, hidden = false;
+    for (let i = 0; i < 6 * NS.TPS && rider.x !== 19; i++) {
+      if (w.liftLevels(rider)) {
+        ticks++;
+        hidden ||= NS.shadowed(w, gun, rider);
+      }
+      w.step([]);
+      w.drainEvents();
+    }
+    lifted = w.lifts.get(NS.liftKey(w.at(20, 19), w.at(19, 19))) ?? (rider.x === 19 ? NS.LIFT_HP : 0);
+    if (!atFoot || !ticks || hidden || !(lifted < NS.LIFT_HP) || rider.hp !== hp) fail(`a lift up the cliff under fire: ${JSON.stringify({ atFoot, ticks, hidden, lifted, hp: rider.hp })}`);
+  }
+
+  // a Golem on a bridge above a low Crossbow has nothing under it; on an island above, it has
+  const overhead = (bridge) => {
+    const w = tiers();
+    ground(w, 25, 22, 36, 30, 0);
+    if (bridge) ground(w, 20, 19, 40, 20, 1, 2);
+    else ground(w, 20, 10, 40, 20, 1);
+    const gun = raise(w, 'windarcher', 29, 23, NS.ME, 0);
+    const mark = w.spawnTransport('sunwalker', 2, 30, 19), hp = mark.hp;
+    const shadow = NS.shadowed(w, gun, mark), open = NS.openBelow(w, mark), height = NS.hitParts(w, gun, mark).height;
+    playFor(w, 8);
+    return { shadow, open, height, hurt: hp - mark.hp };
+  };
+  const onBridge = overhead(true), onLand = overhead(false);
+  if (onBridge.shadow || !onBridge.open || onBridge.height !== NS.CLIMB_HIT || !(onBridge.hurt > 0)) fail(`a Golem on a bridge above a Crossbow: ${JSON.stringify(onBridge)}`);
+  if (!onLand.shadow || onLand.open || onLand.hurt !== 0) fail(`a Golem on an island above a Crossbow: ${JSON.stringify(onLand)}`);
+
+  // the playtest settings: an islet's shadow (an island's stays SHADOW)
+  const isletEdge = (setting, gap, islet = true) => {
+    const w = tiers();
+    w.isletShadow = setting;
+    ground(w, 20, 10, 60, 30, 0);
+    if (islet) {
+      ground(w, 17, 18, 20, 21, 1);
+      ground(w, 8, 19, 17, 20, 1, 2);
+    } else {
+      ground(w, 10, 10, 20, 30, 1);
+    }
+    const gun = Object.assign(raise(w, 'windarcher', 17, 18), { islet });
+    const mark = w.spawnTransport('sunwalker', 2, 20 + gap, 19), hp = mark.hp;
+    const shadow = NS.shadowed(w, gun, mark);
+    playFor(w, 6);
+    return { shadow, hurt: hp - mark.hp };
+  };
+  const edges = NS.ISLET_SHADOWS.map((s) => [isletEdge(s, s - 1), isletEdge(s, s)]);
+  if (NS.ISLET_SHADOWS.join() !== '8,6,5' || edges.some(([inside, out]) => !inside.shadow || inside.hurt !== 0 || out.shadow || !(out.hurt > 0))) fail(`an islet's shadow of 8, 6, 5: ${JSON.stringify(edges)}`);
+  const island = isletEdge(5, 6, false);
+  if (!island.shadow || island.hurt !== 0) fail(`an island's shadow with an islet's of 5: ${JSON.stringify(island)}`);
+
+  // the playtest settings: a Spell cast from the shadow, reaching what stands on the cliff or not
+  const spell = (on) => {
+    const w = tiers();
+    w.spellShadow = on;
+    cliff(w);
+    const rim = raise(w, 'suncannon', 17, 18, NS.ME, 3), below = raise(w, 'suncannon', 24, 24, NS.ME, 1);
+    const caster = Object.assign(w.spawnTransport('sunwalker', 2, 20, 19), { spell: 'bomblightingwave', casting: 1 });
+    const hp = [rim.hp, below.hp];
+    w.step([]);
+    return { cast: caster.casting === 0, rim: hp[0] - rim.hp, below: hp[1] - below.hp };
+  };
+  const spellOff = spell(false), spellOn = spell(true);
+  if (!spellOff.cast || !(spellOff.rim > 0) || !(spellOff.below > 0)) fail(`a Spell from the shadow, the setting off: ${JSON.stringify(spellOff)}`);
+  if (!spellOn.cast || spellOn.rim !== 0 || !(spellOn.below > 0)) fail(`a Spell from the shadow, the setting on: ${JSON.stringify(spellOn)}`);
+
+  // a stray shell in flight, and the settings, in the computer's copy of the world; the copy's
+  // shell falls beside its target as the world's does
+  {
+    const w = tiers();
+    Object.assign(w, { spellShadow: true, isletShadow: 6 });
+    cliff(w);
+    const gun = raise(w, 'suncannon', 17, 18);
+    const mark = w.spawnTransport('sunwalker', 2, 32, 19), hp = mark.hp;
+    w.aim.set(gun.id, NS.MISS_AT - NS.MISS_POINTS[1]);
+    for (let i = 0; i < 12 * NS.TPS && !w.shots.length; i++) { w.step([]); w.drainEvents(); }
+    const raw = structuredClone(w.handoff());
+    for (const g of ['terrain', 'owner', 'links', 'wear', 'occupant']) raw[g] = Array.from(raw[g]);
+    const copy = NS.World.fromSnapshot(raw);
+    const shell = copy.shots.find((s) => s.gun.id === gun.id);
+    const kept = { miss: shell?.miss, spellShadow: copy.spellShadow, isletShadow: copy.isletShadow };
+    for (let i = 0; i < 2 * NS.TPS && copy.shots.length; i++) { copy.step([]); copy.drainEvents(); }
+    kept.hurt = hp - copy.entities.get(mark.id).hp;
+    if (!kept.miss || !kept.spellShadow || kept.isletShadow !== 6 || kept.hurt !== 0) fail(`the computer's copy of a world with a stray shell in flight: ${JSON.stringify(kept)}`);
+    const plain = NS.World.fromSnapshot(Object.assign(structuredClone(raw), { shots: [], houseRules: { ...raw.houseRules, spellShadow: undefined, isletShadow: 7 } }));
+    if (plain.spellShadow || plain.isletShadow !== NS.SHADOW) fail(`the computer's copy of a world without the settings: ${plain.spellShadow}, ${plain.isletShadow}`);
+  }
+
+  console.log(`fire across levels: on one level as on a level map (a fight of ${flat.fired} shots); the shadow's edge at 8 cells for a Sun Cannon and a Crossbow, a building in it fired over; a Disc Thrower under an island gun ${onIsland.hurt}, under an islet gun ${onIslet.hurt} unanswered, past an islet ${pastIslet}; shells one level down ${crossbow.marks}, two down ${ice.marks}; a stray shell on a friend; a Golem stepping into the shadow spared; a lift's rider hit from the cliff (the lift ${NS.LIFT_HP} to ${lifted}); a Golem on a bridge overhead ${onBridge.hurt}, on an island overhead nothing; an islet's shadow of 8, 6, 5; a Spell from the shadow ${spellOff.rim} on the cliff, with the setting nothing; a stray shell in flight in the computer's copy`);
 }
 
 // Dungeons (scripts/house-rules.mjs): one is dug under a skirmish's starting island, the same from
