@@ -5151,6 +5151,191 @@ export * from './rules/heights-fire.js';
 export { missPoints, nextShotStrays, levelPair } from './rules/combat.js';`,
 });
 
+// The computer opponent fires across levels too (netstorm-3d). netstorm-web's opponent reckons
+// every gun's reach as on one level: on tiered islands it took the far band of a gun above for out
+// of fire, kept its carriers off a cliff's shadow as if it were under fire, counted a Disc Thrower
+// as a threat to everything below it, and laid guns where they could not fire, a Disc Thrower at a
+// Priest below it, a gun at a mark in its shadow. Now it reads fire across levels (above) as the
+// rules have it, through rules/heights-fire.ts and its own sim/heights-ai.ts, laid in as
+// ai/heights.ts (EXTRA_FILES, below), worked out anew for each move. Its map of the enemy's fire
+// (ai/threat.ts, and the house rules' shotMap of a gun's single hit) reaches as far as each gun
+// reaches the level of each cell, leaves out the cells in the gun's shadow and those a Disc Thrower
+// cannot throw at, and weighs the rest by how much of the fire tells there: the share of the shells
+// fired down that land, the climb's loss of those fired up; a cell in reach is never taken for out
+// of fire, however little tells on it. A gun of its own is laid only where it reaches its mark
+// across the levels between them, the mark out of its shadow (`reaches`), and on an islet over
+// enemy ground in the islet's shadow, where the enemy fires up at it unanswered (one body with its
+// islet), only where no better place is, as under fire. And the guns of both sides weigh in its
+// push, and its own in its siege, by how much of their fire tells on the other side's Temple. On a
+// level map it reckons as before.
+CHANGES.push({
+  file: 'ai/threat.ts',
+  why: 'the computer fires across levels: its map of the enemy\'s fire',
+  was: `import type { DeepReadonly, WorldView } from '../view.js';`,
+  now: `import type { DeepReadonly, WorldView } from '../view.js';
+import { heightsOf, type Heights } from './heights.js';`,
+}, {
+  file: 'ai/threat.ts',
+  why: 'the computer fires across levels: its map of the enemy\'s fire',
+  was: `  counted: (b: DeepReadonly<Building>) => boolean = () => true,
+): ThreatMap {`,
+  now: `  counted: (b: DeepReadonly<Building>) => boolean = () => true,
+  // (netstorm-3d) fire across the levels of tiered islands, as the move reckons it (ai/heights.ts)
+  heights: Heights = heightsOf(world, me),
+): ThreatMap {`,
+}, {
+  file: 'ai/threat.ts',
+  why: 'the computer fires across levels: its map of the enemy\'s fire',
+  was: `    if (def.group === 'cannon') {
+      const facings: readonly Facing[] = e.type === SUN_CANNON ? FACINGS : [e.facing];`,
+  now: `    // (netstorm-3d) on tiered islands as far as it reaches each cell's level, not into its shadow,
+    // and what of its fire tells there; never 0 where it reaches, which would read as out of fire
+    if (heights.on) {
+      const { cells, shares } = heights.cover(e);
+
+      for (let k = 0; k < cells.length; k++) {
+        grid[cells[k]!]! += Math.max(1, Math.round(def.dps * shares[k]!));
+      }
+
+      continue;
+    }
+
+    if (def.group === 'cannon') {
+      const facings: readonly Facing[] = e.type === SUN_CANNON ? FACINGS : [e.facing];`,
+}, {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: its map of the enemy\'s fire',
+  was: `import { skyCosts, threatMap, type ThreatMap } from './ai/threat.js';`,
+  now: `import { skyCosts, threatMap, type ThreatMap } from './ai/threat.js';
+import { heightsOf, type Heights } from './ai/heights.js';`,
+}, {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: its map of the enemy\'s fire',
+  was: `  /** How much a cell under fire lengthens a bridge for the level played. */`,
+  now: `  /** (netstorm-3d) Fire across the levels of tiered islands, as this move reckons it. */
+  heights: Heights;
+  /** How much a cell under fire lengthens a bridge for the level played. */`,
+}, {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: its map of the enemy\'s fire',
+  was: `  const move: Move = {
+    me,`,
+  now: `  // (netstorm-3d) fire across the levels of tiered islands, worked out for this move alone
+  const heights = heightsOf(world, me);
+  const move: Move = {
+    me,
+    heights,`,
+}, {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: its map of the enemy\'s fire',
+  was: `    threat: threatMap(world, me, seen),`,
+  now: `    threat: threatMap(world, me, seen, heights),`,
+}, {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: its map of the enemy\'s fire',
+  was: `    const hit = (def.dps * shotInterval(def)) / TPS;
+`,
+  now: `    const hit = (def.dps * shotInterval(def)) / TPS;
+
+    // on tiered islands as far as it reaches each cell's level, not into its shadow, and what of a
+    // hit tells there (ai/heights.ts)
+    if (move.heights.on) {
+      const { cells, shares } = move.heights.cover(e);
+
+      for (let k = 0; k < cells.length; k++) {
+        grid[cells[k]!]! += hit * shares[k]!;
+      }
+
+      continue;
+    }
+`,
+}, {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: a gun laid where it reaches its mark',
+  was: `function reaches(
+  def: Readonly<UnitDef>,
+  x: number,
+  y: number,
+  mark: Mark,
+): Facing | undefined | false {`,
+  now: `function reaches(
+  def: Readonly<UnitDef>,
+  x: number,
+  y: number,
+  mark: Mark,
+  heights?: Heights,
+): Facing | undefined | false {
+  // (netstorm-3d) on tiered islands as far as it reaches across the levels between, and nothing in
+  // a cliff's shadow, nor below a Disc Thrower (ai/heights.ts)
+  const range = heights?.on ? heights.rangeAt(def, x, y, mark) : def.range;
+
+  if (range < 0) {
+    return false;
+  }
+`,
+}, ...[
+  `    if (Math.max(dx, dy) > def.range) {`,
+  `  if (dx === 0 && dy > 0 && dy <= def.range) {`,
+  `  if (dy === 0 && dx > 0 && dx <= def.range) {`,
+].map((was) => ({
+  file: 'ai.ts',
+  why: 'the computer fires across levels: a gun laid where it reaches its mark',
+  was,
+  now: was.replace('def.range', 'range'),
+})), {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: a gun laid where it reaches its mark',
+  was: `  marks: readonly Mark[],
+): Facing | undefined | false {
+  for (const mark of marks) {
+    const aim = reaches(def, x, y, mark);`,
+  now: `  marks: readonly Mark[],
+  heights?: Heights,
+): Facing | undefined | false {
+  for (const mark of marks) {
+    const aim = reaches(def, x, y, mark, heights);`,
+}, ...[
+  [`      reachesAny(world.def(b.type), b.x, b.y, marks) !== false`, `      reachesAny(world.def(b.type), b.x, b.y, marks, move.heights) !== false`],
+  [`reaches(world.def(b.type), b.x, b.y, at) !== false`, `reaches(world.def(b.type), b.x, b.y, at, move.heights) !== false`],
+  [`const fit = aims ? (x: number, y: number) => reachesAny(def, x, y, aims) : undefined;`, `const fit = aims ? (x: number, y: number) => reachesAny(def, x, y, aims, move.heights) : undefined;`],
+  [`reachesAny(def, x, y, marks) !== false && clearOfBridges`, `reachesAny(def, x, y, marks, move.heights) !== false && clearOfBridges`],
+  [`const reachesMarks: SiteOk = (def, ax, ay) => reachesAny(def, ax, ay, marks) !== false;`, `const reachesMarks: SiteOk = (def, ax, ay) => reachesAny(def, ax, ay, marks, move.heights) !== false;`],
+  [`reaches(world.def(b.type), b.x, b.y, point) !== false`, `reaches(world.def(b.type), b.x, b.y, point, move.heights) !== false`],
+].map(([was, now]) => ({ file: 'ai.ts', why: 'the computer fires across levels: a gun laid where it reaches its mark', was, now })), {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: an islet over enemy ground in its shadow, as under fire',
+  was: `  const safe = (cell: [number, number]) =>
+    !world.inside(cell[0], cell[1]) || move.threat[world.at(cell[0], cell[1])] === 0;`,
+  now: `  // (netstorm-3d) and on tiered islands not on an islet over enemy ground in its shadow, fired on
+  // from there unanswered (ai/heights.ts)
+  const safe = (cell: [number, number]) =>
+    !world.inside(cell[0], cell[1])
+    || (move.threat[world.at(cell[0], cell[1])] === 0 && !move.heights.exposed(def, cell[0], cell[1]));`,
+}, {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: what of the guns\' fire tells',
+  was: `  const ownDps = world.buildingsOf(me).reduce((sum, b) => sum + groundDps(world.def(b.type)), 0);
+  const enemyDps = move.guns.reduce((sum, b) => sum + groundDps(world.def(b.type)), 0);`,
+  now: `  // (netstorm-3d) on tiered islands each gun by what of its fire tells on the other side's Temple
+  // across the levels between them (ai/heights.ts)
+  const ownDps = world.buildingsOf(me).reduce((sum, b) => sum + groundDps(world.def(b.type)) * move.heights.tells(b), 0);
+  const enemyDps = move.guns.reduce((sum, b) => sum + groundDps(world.def(b.type)) * move.heights.tells(b), 0);`,
+}, {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: what of the guns\' fire tells',
+  was: `      return sum + (reachesAny(def, b.x, b.y, templeMark) !== false ? groundDps(def) : 0);`,
+  now: `      // (netstorm-3d) on tiered islands, what of it tells across the levels to the Temple
+      return sum + (reachesAny(def, b.x, b.y, templeMark, move.heights) !== false ? groundDps(def) * move.heights.tells(b, temple) : 0);`,
+}, {
+  file: 'index.ts',
+  why: 'the computer fires across levels: its reckoning, for the checks',
+  was: `export { missPoints, nextShotStrays, levelPair } from './rules/combat.js';`,
+  now: `export { missPoints, nextShotStrays, levelPair } from './rules/combat.js';
+export * from './ai/heights.js';
+// (netstorm-3d) the guns' choice of a target, which the computer's map of fire is held to (scripts/check.js)
+export { lineTarget, radiusTarget } from './rules/combat.js';`,
+});
+
 /** The house rules' own files, laid into the sim's source as if they were netstorm-web's (named as
  * the changes name files): they are TypeScript of the simulation, and import its modules as its own
  * modules do. */
@@ -5161,6 +5346,7 @@ export const EXTRA_FILES = {
   'rules/td.ts': 'sim/td.ts',
   'td-map.ts': 'sim/td-map.ts',
   'rules/heights-fire.ts': 'sim/heights-fire.ts',
+  'ai/heights.ts': 'sim/heights-ai.ts',
 };
 
 /** The files of the sim's source that are changed, named from packages/sim/src as the changes name them. */

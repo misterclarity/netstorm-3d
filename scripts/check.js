@@ -943,7 +943,95 @@ console.log(`energy: ${sites} sites agree with the rules, ${short} of them short
     if (plain.spellShadow || plain.isletShadow !== NS.SHADOW) fail(`the computer's copy of a world without the settings: ${plain.spellShadow}, ${plain.isletShadow}`);
   }
 
+  // the computer reckons fire across levels as the rules have it (sim/heights-ai.ts): its map of
+  // the enemy's fire is above 0 exactly where the gun would fire on a lone Golem of its side, with
+  // what of the fire tells there; and a gun of its own would fire at a mark it reckons in reach
+  // (a radius gun's reckoning exactly the guns' aim, a cannon's on its line within it), and at none
+  // it reckons out of reach for the levels: in a shadow, below a Disc Thrower, above one with
+  // ground under it. A gun on the rim of a cliff, one set back, one on the low ground firing up and
+  // one on an islet laid off a bridge (a bridge before it), over islands and bridges a level and two
+  // apart. What tells: one level down 4 shells in 5, two levels down 2 in 3, a level up 0.85 of a
+  // hit, two up 0.85 of that. Trees and houses are left out: the computer does not weigh cover on
+  // any map. And a cell of the sky is reckoned at the level of a bridge beside it, or else at that of
+  // the side's Temple.
+  const arc = (gun, x, y) => {
+    const [fx, fy] = [[0, -1], [1, 0], [0, 1], [-1, 0]][gun.facing], tx = x + x - (gun.x + gun.x + gun.fx - 1), ty = y + y - (gun.y + gun.y + gun.fy - 1);
+    const along = tx * fx + ty * fy, across = tx * fy - ty * fx;
+    return gun.type !== 'windarcher' || (along > 0 && 3 * across * across <= along * along);
+  };
+  const told = (down) => (down > 0 ? 1 - NS.MISS_POINTS[down] / NS.MISS_AT : NS.CLIMB_HIT ** -down);
+  const reckoned = { cells: 0, reach: 0, told: 0, wrong: [] };
+  for (const [top, foot] of [[1, 0], [1, -1], [0, 1]]) {
+    for (const type of ['suncannon', 'windarcher', 'raincannon', 'thundercannon', 'sunarcher']) {
+      for (const [gx, gy, facing, islet] of [[17, 18, 1, false], [12, 12, 1, false], [40, 18, 3, false], [17, 18, 1, true]]) {
+        const w = tiers();
+        Object.assign(w, { treeAt: () => false, houseAt: () => false, isletShadow: islet ? 6 : NS.SHADOW });
+        ground(w, 20, 8, 70, 32, foot);
+        ground(w, 20, 32, 70, 34, Math.max(-1, foot - 1), 2);
+        if (islet) {
+          ground(w, 17, 18, 20, 21, top);
+          ground(w, 2, 19, 17, 20, top, 2);
+          ground(w, 20, 16, 32, 23, foot, 2);
+        } else {
+          ground(w, 10, 8, 20, 32, top);
+          ground(w, 2, 32, 20, 34, top, 2);
+        }
+        const gun = Object.assign(raise(w, type, gx, gy, 2, facing), { islet }), def = w.def(type);
+        const high = w.level[gy * NS.W + gx], cx = gx + 1, cy = gy + 1;
+        const threat = NS.threatMap(w.view(), NS.ME), own = NS.heightsOf(w.view(), 2);
+        if (islet && type === 'sunarcher') {
+          // the sky beside the high bridge, beside the low one, and open sky with side 2's Temple on
+          // level 0, then on level -1 (side 1's still on 0)
+          const its = w.templeOf(2), at = its.y * NS.W + its.x;
+          w.level[at] = -1;
+          const sky = [own.levelAt(10, 20), own.levelAt(40, 34), own.levelAt(40, 50), NS.heightsOf(w.view(), 2).levelAt(40, 50), NS.heightsOf(w.view(), NS.ME).levelAt(40, 50)];
+          w.level[at] = 0;
+          if (sky.join() !== `${top},${Math.max(-1, foot - 1)},0,-1,0`) reckoned.wrong.push({ sky });
+        }
+        for (let y = 8; y < 34; y++) {
+          for (let x = 2; x < 70; x++) {
+            const i = y * NS.W + x;
+            if (!w.terrain[i] || (x >= gx && x < gx + 3 && y >= gy && y < gy + 3)) continue;
+            const lone = w.spawnTransport('sunwalker', NS.ME, x, y);
+            const at = (owner, ax, ay) => (ax === x && ay === y && owner !== NS.ME ? lone : null);
+            const hit = def.group === 'cannon'
+              ? (type === 'suncannon' ? [0, 1, 2, 3] : [facing]).some((f) => NS.lineTarget(w, gun, def, at, f))
+              : NS.radiusTarget(w, gun, def, at) !== null;
+            w.entities.delete(lone.id);
+            const tells = Math.max(1, Math.round(def.dps * told(high - w.level[i])));
+            const range = own.rangeAt(def, gx, gy, { x, y }), far = Math.max(Math.abs(x - cx), Math.abs(y - cy));
+            const laid = def.group === 'cannon'
+              ? range >= 0 && far >= 2 && far <= range && (x === cx || y === cy)
+                && (type === 'suncannon' || (x === cx ? (y < cy ? 0 : 2) : (x > cx ? 1 : 3)) === facing)
+              : range >= 0 && far <= range && arc(gun, x, y);
+            reckoned.cells++;
+            reckoned.reach += hit ? 1 : 0;
+            reckoned.told += hit && high !== w.level[i] ? 1 : 0;
+            const ok = (threat[i] > 0) === hit && (!hit || threat[i] === tells) && (!hit || range >= 0)
+              && (def.group === 'cannon' ? !laid || hit : laid === hit);
+            if (!ok && reckoned.wrong.length < 5) reckoned.wrong.push({ type, gun: [gx, gy, high], islet, cell: [x, y, w.level[i], w.terrain[i]], hit, threat: threat[i], tells, range, laid });
+          }
+        }
+      }
+    }
+  }
+  if (reckoned.wrong.length || reckoned.reach < 1000 || reckoned.told < 500) fail(`the computer's reckoning of fire across levels: ${JSON.stringify(reckoned)}`);
+  // an islet the computer would lay off its bridge's end over enemy ground a level below, in the
+  // islet's shadow, is taken as under fire; not one farther off, nor over ground of nobody's, nor
+  // ground of an island
+  const bare = (owner) => {
+    const w = tiers();
+    ground(w, 20, 10, 40, 30, 0, 1, owner);
+    ground(w, 2, 19, 17, 20, 1, 2, 2);
+    ground(w, 4, 24, 8, 28, 1, 1, 2);
+    const own = NS.heightsOf(w.view(), 2), def = w.def('suncannon');
+    return [own.exposed(def, 17, 18), own.exposed(def, 5, 20), own.exposed(def, 4, 24)];
+  };
+  const bared = [...bare(NS.ME), ...bare(0)];
+  if (bared.join() !== 'true,false,false,false,false,false') fail(`an islet over enemy ground in its shadow: ${bared}`);
+
   console.log(`fire across levels: on one level as on a level map (a fight of ${flat.fired} shots); the shadow's edge at 8 cells for a Sun Cannon and a Crossbow, a building in it fired over; a Disc Thrower under an island gun ${onIsland.hurt}, under an islet gun ${onIslet.hurt} unanswered, past an islet ${pastIslet}; shells one level down ${crossbow.marks}, two down ${ice.marks}; a stray shell on a friend; a Golem stepping into the shadow spared; a lift's rider hit from the cliff (the lift ${NS.LIFT_HP} to ${lifted}); a Golem on a bridge overhead ${onBridge.hurt}, on an island overhead nothing; an islet's shadow of 8, 6, 5; a Spell from the shadow ${spellOff.rim} on the cliff, with the setting nothing; a stray shell in flight in the computer's copy`);
+  console.log(`the computer's fire across levels: its map of the enemy's fire and its guns' reach agree with the guns' aim on ${reckoned.cells} cells, ${reckoned.reach} of them in reach (${reckoned.told} across levels, weighed by what tells there)`);
 }
 
 // Dungeons (scripts/house-rules.mjs): one is dug under a skirmish's starting island, the same from

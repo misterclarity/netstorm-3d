@@ -67,6 +67,9 @@ export type Party = {
   readonly fy?: number;
   readonly islet?: boolean;
   readonly path?: readonly (readonly number[])[];
+  /** The level it stands on, where the cells cannot tell it yet: a place in the sky the computer
+   * opponent weighs, at the level its bridge would be laid on (ai/heights.ts). */
+  readonly level?: number;
 };
 
 /** What a hit is multiplied by for climbing `levels` levels: CLIMB_HIT for each, the share of one
@@ -105,24 +108,34 @@ function riding(ground: Ground, e: Party): boolean {
 }
 
 /** The level a party stands on: that of its cell (a building's top-left, as World.heightOf has
- * it). A gun about to be laid in the sky stands on the level of the bridge it is laid off, as its
- * islet will (rules/building.ts). */
+ * it), or the one it names. A gun about to be laid in the sky stands on the level of the bridge it
+ * is laid off, as its islet will (rules/building.ts). */
 export function levelOf(ground: Ground, e: Party): number {
+  if (e.level !== undefined) {
+    return e.level;
+  }
+
   if (e.kind === 'building' && !e.islet && ground.terrain[e.y * W + e.x] === Terrain.Sky) {
-    for (let y = e.y - 1; y <= e.y + (e.fy ?? 1); y++) {
-      for (let x = e.x - 1; x <= e.x + (e.fx ?? 1); x++) {
-        const t = x >= 0 && y >= 0 && x < W && y < H ? ground.terrain[y * W + x] : Terrain.Sky;
-
-        if (t === Terrain.Bridge || t === Terrain.CrackedBridge || t === Terrain.HardBridge) {
-          return ground.level[y * W + x] ?? 0;
-        }
-      }
-    }
-
-    return 0;
+    return bridgeLevel(ground, e.x, e.y, e.fx ?? 1, e.fy ?? 1) ?? 0;
   }
 
   return ground.level[e.y * W + e.x] ?? 0;
+}
+
+/** The level of the first bridge about a footprint in the sky, row by row: the level an islet laid
+ * there takes (rules/building.ts); null with no bridge beside it. */
+export function bridgeLevel(ground: Ground, x0: number, y0: number, fx: number, fy: number): number | null {
+  for (let y = y0 - 1; y <= y0 + fy; y++) {
+    for (let x = x0 - 1; x <= x0 + fx; x++) {
+      const t = x >= 0 && y >= 0 && x < W && y < H ? ground.terrain[y * W + x] : Terrain.Sky;
+
+      if (t === Terrain.Bridge || t === Terrain.CrackedBridge || t === Terrain.HardBridge) {
+        return ground.level[y * W + x] ?? 0;
+      }
+    }
+  }
+
+  return null;
 }
 
 /** The middle of a party: of a building's footprint, of a walker's cell. */
