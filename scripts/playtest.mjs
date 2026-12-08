@@ -1009,6 +1009,22 @@ SCENARIOS.gallery = async () => {
 SCENARIOS.tiers = async () => {
   const { page, errors } = await open({ width: 1100, height: 700 });
   const shot = async (name) => { if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/${name}.png` }); };
+  // the Settings' playtest settings of fire across levels, from the main menu: Spells reach the
+  // cliff and an islet's shadow is 8 cells a level by default, said to be playtest settings; set to
+  // the cliff stopping them and 6 cells, kept and taken by the next game
+  await page.click('#modal button:has-text("Settings")');
+  await page.waitForSelector('#stSpellShadow');
+  const trial = await page.evaluate(() => ({
+    spell: document.getElementById('stSpellShadow').value, islet: document.getElementById('stIsletShadow').value,
+    choices: [...document.querySelectorAll('#stIsletShadow option')].map((o) => o.value).join(), text: document.getElementById('modalBox').textContent,
+  }));
+  if (trial.spell !== 'off' || trial.islet !== '8' || trial.choices !== '8,6,5' || !/Playtest: Spells/.test(trial.text) || !/playtest settings try out/.test(trial.text)) {
+    throw new Error(`the playtest settings' defaults: ${JSON.stringify({ ...trial, text: trial.text.slice(0, 200) })}`);
+  }
+  await page.selectOption('#stSpellShadow', 'on');
+  await page.selectOption('#stIsletShadow', '6');
+  await page.click('#modal button:has-text("Save")');
+  await page.waitForSelector('#skTheme');
   // a skirmish on tiered islands: Wind against Thunder on six islands
   await page.selectOption('#skTheme', 'wind');
   await page.selectOption('#skEnemy', 'thunder');
@@ -1028,6 +1044,8 @@ SCENARIOS.tiers = async () => {
     return { on: HEIGHTS.on, tiered: G.world.tiered, levels: [...seen].sort(), active: HEIGHTS.active, homes, badge: document.getElementById('levelBadge').textContent };
   });
   if (!start.on || !start.tiered || start.levels.join() !== '-1,0,1' || start.homes.some((l) => l !== 0) || start.active !== 0 || !/level/.test(start.badge)) throw new Error(`not the levels asked for: ${JSON.stringify(start)}`);
+  const taken = await page.evaluate(() => { const w = window.NS3D.G.world; return { spell: w.spellShadow, islet: w.isletShadow, nights: w.nights, share: w.nightShare }; });
+  if (taken.spell !== true || taken.islet !== 6 || !taken.nights || taken.share !== 0.25) throw new Error(`the game did not take the playtest settings, or lost the others: ${JSON.stringify(taken)}`);
   /** Point at a battlefield point (x, h, z in world cells and height) on the screen; where it is. */
   const pointAt = async (x, h, y) => {
     const at = await page.evaluate(([px, ph, py]) => {
@@ -1054,6 +1072,16 @@ SCENARIOS.tiers = async () => {
   // island's rim, where the piece snaps on, a click
   await page.evaluate(() => { const hand = window.NS3D.G.world.players.get(1).hand; hand.length = 0; for (const piece of [0, 1, 0, 1]) hand.push({ piece, age: 999 }); });
   await page.keyboard.press('1');
+  // with a piece in hand on the middle level, every cliff's shadow shows through the rock: over the
+  // sky about the islands a level up, and none with nothing in hand
+  const band = async () => page.evaluate(() => {
+    const c = document.querySelector('[ns-shadow]').components['ns-shadow'];
+    return { shown: c.planes.map((m) => m.visible), band: [...c.band.counts], dead: [...c.dead.counts], through: c.planes.every((m) => !m.material.depthTest) };
+  });
+  await page.evaluate(() => { const { G } = window.NS3D, t = G.world.templeOf(1); G.hover = { x: t.x, y: t.y }; });
+  await page.waitForTimeout(400);
+  const held = await band();
+  if (!held.shown[1] || !(held.band[1] > 0) || !held.through) throw new Error(`no cliff's shadow shown on the middle level with a piece in hand: ${JSON.stringify(held)}`);
   await page.keyboard.press('e');
   await page.waitForTimeout(300);
   const rim = await page.evaluate(() => {
@@ -1135,6 +1163,77 @@ SCENARIOS.tiers = async () => {
   const between = ride.seen.filter((s) => s.y > ride.low + 0.5 && s.y < ride.high - 0.5);
   if (!between.length || between.some((s) => s.car === undefined || Math.abs(s.car - s.y) > 0.01)) throw new Error(`no ride drawn on the lift: ${JSON.stringify({ ...ride, seen: ride.seen.slice(0, 6) })}`);
   await page.keyboard.press('Escape');
+  const empty = await band();
+  if (empty.shown.some(Boolean)) throw new Error(`a cliff's shadow shown with nothing in hand or selected: ${JSON.stringify(empty)}`);
+  // fire across levels, on a cliff laid in an empty stretch of sky: an island a level up and from
+  // its foot a bridge on the middle level. A Sun Cannon of the player's on the rim, selected: its
+  // ring on the bridge begins 8 cells out, at the shadow's edge, and the 8 cells under it show red
+  // through the rock. An enemy Golem out on the bridge past the shadow: the gun's aim at it in five
+  // pips under its bar, the fifth lit red before the shell that strays; that shell drawn coming
+  // down 2 cells to the side, over the sky, and falling on into the Storm, with a thud
+  const cliff = await page.evaluate(() => {
+    const { G, NS } = window.NS3D, w = G.world, N = NS.W;
+    G.paused = true;
+    const clear = (x0, y0) => {
+      for (let y = y0 - 3; y < y0 + 23; y++) for (let x = x0 - 3; x < x0 + 43; x++) if (w.terrain[y * N + x] !== 0 || w.occupant[y * N + x]) return false;
+      return true;
+    };
+    let at = null;
+    for (let y0 = 8; y0 < N - 30 && !at; y0 += 2) for (let x0 = 8; x0 < N - 50 && !at; x0 += 2) if (clear(x0, y0)) at = [x0, y0];
+    if (!at) return null;
+    const [x0, y0] = at;
+    const lay = (xa, ya, xb, yb, level, terrain) => {
+      for (let y = ya; y < yb; y++) for (let x = xa; x < xb; x++) { const i = y * N + x; w.terrain[i] = terrain; w.owner[i] = 0; w.links[i] = 0; w.level[i] = level; }
+    };
+    lay(x0, y0, x0 + 10, y0 + 20, 1, 1);
+    lay(x0 + 10, y0 + 9, x0 + 40, y0 + 10, 0, 2);
+    w.invalidateTerrain();
+    const gun = w.spawnBuilding('suncannon', 1, x0 + 7, y0 + 8, 1);
+    gun.rising = 0;
+    const golem = Object.assign(w.spawnTransport('sunwalker', 2, x0 + 20, y0 + 9), { hp: 1e6, hpMax: 1e6 });
+    G.selected = gun.id;
+    return { x0, y0, gun: gun.id, golem: golem.id };
+  });
+  if (!cliff) throw new Error('no stretch of empty sky to lay a cliff in');
+  await page.waitForTimeout(600);
+  const sheet = await page.evaluate(({ gun }) => {
+    const { G, reachOf } = window.NS3D, b = G.world.entities.get(gun), below = reachOf(G.world.def(b.type), b.x, b.y, b.facing, b.owner, b).find((s) => s.level === 0);
+    return { cells: below ? [...below.mask.cells.slice(0, 10)].join('') : null };
+  }, cliff);
+  const dead = await band();
+  if (sheet.cells !== '2222222211' || !dead.shown[1] || dead.dead[1] !== 8 || dead.shown[0] || dead.shown[2]) throw new Error(`a gun's ring below and its dead ground: ${JSON.stringify({ sheet, dead })}`);
+  if (process.env.SHOT) {
+    await look(cliff.x0 + 16, cliff.y0 + 9, 4);
+    await shot('tiers-shadow');
+  }
+  const stray = await page.evaluate(async ({ gun, golem }) => {
+    const { G, stepWorld, flushPendingAi } = window.NS3D, w = G.world;
+    const frames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const step = () => { if (!stepWorld()) { flushPendingAi(); stepWorld(); } };
+    const b = w.entities.get(gun), unit = () => document.querySelector('[ns-units]').components['ns-units'].byId.get(gun)?.components['ns-unit'];
+    const effects = document.querySelector('[ns-effects]').components['ns-effects'], sound = document.querySelector('a-scene').systems['ns-sound'];
+    for (let i = 0; i < 200 && !w.shots.some((s) => s.gun.id === gun); i++) step();
+    if (b.target !== golem) return { target: b.target };
+    // four shells down a level: the next strays
+    w.aim.set(gun, 96);
+    await frames();
+    const pips = { ...unit()?.pips?.userData, shown: !!unit()?.pips?.visible };
+    let missed = null, drawn = false;
+    for (let i = 0; i < 400 && (!missed || w.shots.includes(missed)); i++) {
+      step();
+      missed ??= w.shots.find((s) => s.gun.id === gun && s.miss) ?? null;
+      if (missed) {
+        await frames();
+        drawn ||= [...effects.inFlight.values()].some((f) => f.miss);
+      }
+    }
+    await frames();
+    return { target: b.target, pips, missed: missed && { x: missed.x, y: missed.y }, drawn, landed: effects.strays.at(-1), heard: sound.played.includes('thud'), aim: w.aim.get(gun) };
+  }, cliff);
+  const side = stray.missed && Math.abs(stray.missed.y - (cliff.y0 + 9)) === 2 && stray.missed.x === cliff.x0 + 20;
+  if (stray.target !== cliff.golem || !stray.pips.shown || stray.pips.n !== 5 || stray.pips.filled !== 4 || !stray.pips.next || !side || !stray.drawn
+    || !stray.landed?.sky || stray.landed.x !== stray.missed.x || !stray.heard) throw new Error(`a shell fired down a level that strays: ${JSON.stringify({ cliff, stray })}`);
+  await page.evaluate(() => { const { G } = window.NS3D; G.selected = null; G.paused = false; });
   // both sides play for a while, so that bridges reach out between the islands
   await page.evaluate(() => { window.mine = window.NS3D.NS.createAiMemory(31); });
   for (let k = 0; k < 14; k++) {
@@ -1215,7 +1314,7 @@ SCENARIOS.tiers = async () => {
       await shot(name);
     }
   }
-  console.log(`  levels ${start.levels.join(' ')} (homes on the middle), pieces snapped to the rim on level ${want} and to its end, a ride drawn in ${between.length} frames (a hit on the rider the lift's: ${ride.hit.lift} left), ${stand.lifts} lifts, ${stand.raised} raised units, ${picks.tried - picks.wrong.length}/${picks.tried} picks`);
+  console.log(`  levels ${start.levels.join(' ')} (homes on the middle), the playtest settings taken (Spells stopped by a cliff, an islet's shadow of ${taken.islet}), pieces snapped to the rim on level ${want} and to its end, a ride drawn in ${between.length} frames (a hit on the rider the lift's: ${ride.hit.lift} left), a cliff's shadow over ${held.band[1]} cells of the middle level with a piece in hand, a gun's dead ground of ${dead.dead[1]} cells, a stray shell drawn falling into the Storm and heard, ${stand.lifts} lifts, ${stand.raised} raised units, ${picks.tried - picks.wrong.length}/${picks.tried} picks`);
   return errors;
 };
 

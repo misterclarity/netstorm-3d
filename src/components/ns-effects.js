@@ -1,10 +1,13 @@
 /**
  * Shells in flight (from the world's list of shots), their impacts, explosions of what is
- * destroyed and the debris of fallen bridges and islets. What happens wholly under the fog of war
- * (src/fog.js) is not drawn: a shot neither from nor to anything the player may see, a flyer's
- * strike, an orb over a hidden caster.
+ * destroyed and the debris of fallen bridges and islets. A shell homes on its target, as the rules
+ * have it, and is drawn so: it comes down where its target is now. On tiered islands a stray shell
+ * (the house rules' fire across levels) comes down to the side, where the rules sent it: a puff of
+ * dust where it strikes ground or bridge, and over the sky it falls on into the Storm. What happens
+ * wholly under the fog of war (src/fog.js) is not drawn: a shot neither from nor to anything the
+ * player may see, a flyer's strike, an orb over a hidden caster.
  */
-import { G, NS, ME, defs, FURY_COLOR, FACING_YAW, wx, wz } from '../state.js';
+import { G, NS, ME, defs, FURY_COLOR, FACING_YAW, WORLD, wx, wz } from '../state.js';
 import { seenCell, seenEntity } from '../fog.js';
 import { groundAt, flyAt, heightOfCell } from '../heights.js';
 import { spellLook } from '../spells.js';
@@ -27,6 +30,11 @@ const ORB_GEO = new THREE.OctahedronGeometry(0.36, 0);
 const RING_GEO = new THREE.RingGeometry(0.9, 1, 48);
 const BALL_GEO = new THREE.SphereGeometry(1, 20, 14);
 const ROCK_GEO = new THREE.DodecahedronGeometry(0.35, 0);
+/** A stray shell falling into the Storm. */
+const STRAY_GEO = new THREE.SphereGeometry(0.3, 10, 8);
+const STRAY_MAT = new THREE.MeshBasicMaterial({ color: '#ffd27a' });
+/** How fast what falls away gains speed, cells/s² (debris and stray shells; a bridge falls at 12). */
+const PULL = 14;
 
 AFRAME.registerComponent('ns-effects', {
   init() {
@@ -38,6 +46,7 @@ AFRAME.registerComponent('ns-effects', {
     this.stings = new Map(); // flyer → its strike cooldown at the last step
     this.held = new Map(); // caster → the orb of its Spell and the ring of its reach
     this.inFlight = new Map();
+    this.strays = []; // the last few stray shells to come down, for tests and the console
     this.el.sceneEl.addEventListener('ns-new-game', () => {
       for (const f of this.fx) this.end(f);
       this.fx = [];
@@ -93,9 +102,15 @@ AFRAME.registerComponent('ns-effects', {
       const base = groundAt(gun.x + 0.5, gun.y + 0.5);
       const from = new THREE.Vector3(wx(gun.x + gun.fx / 2), base + 1.4, wz(gun.y + gun.fy / 2));
       // a shot at a flyer goes up to it, at the height its model flies (models.js)
-      const aloft = G.view.entities.get(shot.target)?.kind === 'flyer' && !shot.blocked;
-      const to = new THREE.Vector3(wx(shot.x + 0.5), aloft ? this.baseOf(shot.target) + FLYER_Y : groundAt(shot.x + 0.5, shot.y + 0.5) + 0.6, wz(shot.y + 0.5));
-      this.inFlight.set(key, to);
+      const target = G.view.entities.get(shot.target);
+      const aloft = target?.kind === 'flyer' && !shot.blocked;
+      // one at the ground homes on its target: it ends at it as it is drawn now, if the player may
+      // see it; where it was sent if a force field stops it or it strays (fire across levels), and
+      // where it was aimed if its target has gone into the gun's shadow meanwhile
+      const homes = target && !aloft && !shot.blocked && !shot.miss && seenEntity(G.world, target) && !NS.shadowed(G.world, gun, target);
+      const to = homes ? this.liveAt(target)
+        : new THREE.Vector3(wx(shot.x + 0.5), aloft ? this.baseOf(shot.target) + FLYER_Y : groundAt(shot.x + 0.5, shot.y + 0.5) + 0.6, wz(shot.y + 0.5));
+      this.inFlight.set(key, { to, miss: !!shot.miss, x: shot.x, y: shot.y });
       if (now < shot.leave) continue;
       const k = THREE.MathUtils.clamp((now - shot.leave) / Math.max(1, shot.land - shot.leave), 0, 1);
       // the Disc Thrower's disc leaves the hook of its arm (models.js), whirling, low and flat
@@ -133,10 +148,46 @@ AFRAME.registerComponent('ns-effects', {
     }
     for (let i = n; i < this.shells.length; i++) this.shells[i].visible = false;
     for (let i = nd; i < this.discs.length; i++) this.discs[i].visible = false;
-    for (const [key, to] of this.inFlight) {
+    for (const [key, f] of this.inFlight) {
       if (live.has(key)) continue;
       this.inFlight.delete(key);
-      this.puff(to, '#ffb347', 0.5, 0.35);
+      if (f.miss) this.stray(f);
+      else this.puff(f.to, '#ffb347', 0.5, 0.35);
+    }
+  },
+
+  /** Where a shot at something on the ground comes down: on it as it is drawn now, a building at
+   * its middle. */
+  liveAt(e) {
+    this.unitsComp ??= this.el.sceneEl.querySelector('[ns-units]')?.components['ns-units'];
+    const el = this.unitsComp?.byId.get(e.id), up = e.kind === 'building' ? 1 : 0.6;
+    if (el) return el.object3D.position.clone().add(new THREE.Vector3(0, up, 0));
+    const w = e.kind === 'building' ? e.fx : 1, h = e.kind === 'building' ? e.fy : 1;
+    return new THREE.Vector3(wx(e.x + w / 2), groundAt(e.x + 0.5, e.y + 0.5) + up, wz(e.y + h / 2));
+  },
+
+  /**
+   * A stray shell comes down on its cell (fire across levels; the rules have it strike whatever
+   * stands there): dust, and a few chips of what it struck, on ground or bridge; over the sky it
+   * falls on into the Storm, smoking, as debris falls.
+   */
+  stray({ to, x, y }) {
+    const sky = G.view.terrain[y * WORLD + x] === 0;
+    this.strays.push({ x, y, sky, tick: G.world.tick });
+    if (this.strays.length > 20) this.strays.shift();
+    if (sky) {
+      const m = new THREE.Mesh(STRAY_GEO, STRAY_MAT);
+      m.position.copy(to);
+      this.fling(m, new THREE.Vector3((Math.random() - 0.5) * 0.6, -1, (Math.random() - 0.5) * 0.6), 2.4,
+        (at) => { if (Math.random() < 0.3) this.puff(at.clone(), '#bdb6a8', 0.5, 0.8); });
+      return;
+    }
+    this.puff(to, '#b0a490', 1.2, 0.7);
+    this.puff(to.clone().add(new THREE.Vector3(0, 0.5, 0)), '#cdbfa0', 0.9, 1.1);
+    for (let i = 0; i < 4; i++) {
+      const chip = new THREE.Mesh(box(0.16, 0.16, 0.16), mat(i % 2 ? '#5a4a3a' : '#8a7a66'));
+      chip.position.copy(to);
+      this.fling(chip, new THREE.Vector3((Math.random() - 0.5) * 3, 2 + Math.random() * 2, (Math.random() - 0.5) * 3), 0.7);
     }
   },
 
@@ -362,13 +413,24 @@ AFRAME.registerComponent('ns-effects', {
     for (let i = 0; i < 10 * big; i++) {
       const d = new THREE.Mesh(box(0.25, 0.25, 0.25), mat(i % 2 ? '#5a4a3a' : '#8a7a66'));
       d.position.copy(at);
-      const vel = new THREE.Vector3((Math.random() - 0.5) * 6, 3 + Math.random() * 5, (Math.random() - 0.5) * 6).multiplyScalar(0.8 + big * 0.2);
-      this.root.add(d);
-      this.fx.push({
-        obj: d, age: 0, life: 1.6,
-        update: (f, k, dt) => { vel.y -= 14 * dt; f.obj.position.addScaledVector(vel, dt); f.obj.rotation.x += dt * 6; f.obj.rotation.z += dt * 4; },
-      });
+      this.fling(d, new THREE.Vector3((Math.random() - 0.5) * 6, 3 + Math.random() * 5, (Math.random() - 0.5) * 6).multiplyScalar(0.8 + big * 0.2), 1.6);
     }
+  },
+
+  /** Something thrown from where it is at `vel` that falls away, tumbling, for `life` seconds;
+   * `trail`, if given, is called with where it is at each frame. */
+  fling(obj, vel, life, trail = null) {
+    this.root.add(obj);
+    this.fx.push({
+      obj, age: 0, life,
+      update: (f, k, dt) => {
+        vel.y -= PULL * dt;
+        f.obj.position.addScaledVector(vel, dt);
+        f.obj.rotation.x += dt * 6;
+        f.obj.rotation.z += dt * 4;
+        trail?.(f.obj.position);
+      },
+    });
   },
 
   /** A bridge cell or an islet dropping out of the sky. */

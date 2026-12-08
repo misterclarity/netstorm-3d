@@ -4832,10 +4832,7 @@ export const HIGH_HIT = 0.2;
 /** (netstorm-3d) The least share of a hit from far below. */
 const LOW_HIT = 0.2;`,
   now: `/** (netstorm-3d) How much farther a gun reaches for each level a ground target stands below it. */
-export const HIGH_REACH = 0.15;
-/** (netstorm-3d) How much harder a gun hit for each level down, and softer for each up, before fire
- * across levels (rules/heights-fire.ts) did away with it: for the help's text until it is rewritten. */
-export const HIGH_HIT = 0.2;`,
+export const HIGH_REACH = 0.15;`,
 }, {
   file: 'rules/combat.ts',
   why: 'fire across levels: reach and hits by height',
@@ -5142,6 +5139,14 @@ import { shadowedAbove } from './heights-fire.js';`,
   now: `    // (netstorm-3d) on tiered islands as far as it reaches two levels down (rules/combat.ts farthest)
     const range = this.def(building.type).range;
     const reach = (this.tiered ? Math.round(range * (1 + HIGH_REACH * 2)) : range) + Math.max(building.fx, building.fy) + 1;`,
+}, {
+  file: 'index.ts',
+  why: 'fire across levels: a gun no longer hits harder from above',
+  was: `  HIGH_REACH,
+  HIGH_HIT,
+  SIEGE_GUNS,`,
+  now: `  HIGH_REACH,
+  SIEGE_GUNS,`,
 }, {
   file: 'index.ts',
   why: 'fire across levels: its rules for the client and the computer opponent',
