@@ -96,7 +96,8 @@
 
   <!-- the table (where the tabletop modes put the battle; on the screen it is the scene's middle) and
        on it the battlefield, in cells: the sun, islands and bridges, the haze over what is not yet
-       explored, a sky city's own buildings, every unit as an entity, effects, the placement overlay -->
+       explored, a sky city's own buildings, every unit as an entity, effects, the placement overlay
+       and a cliff's shadow -->
   <a-entity id="table">
     <a-entity id="world">
       <a-entity id="sun" position="-70 95 55" ns-sun
@@ -115,6 +116,8 @@
       <!-- the Combahee Raid's own: docks, the families, sky mines, birds, fire (ns-raid) -->
       <a-entity id="raid" ns-raid></a-entity>
       <a-entity id="placement" ns-placement></a-entity>
+      <!-- tiered islands: a cliff's shadow, drawn through the rock (ns-shadow) -->
+      <a-entity id="shadow" ns-shadow></a-entity>
     </a-entity>
   </a-entity>
 

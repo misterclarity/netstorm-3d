@@ -14,9 +14,10 @@ import { describeBuild, loadNewer } from './version.js';
 import { toScene } from './space.js';
 import { SPELL_MODES, SPELL_IDS, spellText, spellName } from './spells.js';
 import { HEIGHTS, LEVEL_NAMES } from './heights.js';
-import { loadSettings, saveSettings, NIGHT_REACH } from './settings.js';
+import { loadSettings, saveSettings, NIGHT_REACH, ISLET_SHADOW } from './settings.js';
 import { SIGHT } from './fog.js';
-import { MOON_ICON, moonName, reachText, furyText, hitText, classText, cutFor } from './moon.js';
+import { MOON_ICON, moonName, reachText, furyText, hitText, classText, cutFor, levelsText, nth } from './moon.js';
+import { firesShells } from './reach.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -408,6 +409,9 @@ export class Hud {
         const dark = G.world.isNight() && cutFor(G.world, d.theme) && !NS.nightCut(G.world, e) ? 'lit by an Energy ring: full reach tonight' : '';
         const words = [kind, now, dark].filter(Boolean).join(' · ');
         if (words) lines.push(words[0].toUpperCase() + words.slice(1));
+        // on tiered islands, fire across levels: of the guns that fire shells (not the Vander
+        // Tower's bolts at flyers, nor an Arc Spire's pulse), its reach tonight
+        if (G.world.tiered && firesShells(d)) lines.push(levelsText(d, G.world, e));
       }
       if (d.cls === 'Altar') {
         const captive = [...G.view.entities.values()].find((c) => c.kind === 'priest' && c.chainedAt === e.id);
@@ -757,6 +761,8 @@ export class Hud {
         <label>Fog of war <select id="stFog"><option value="on" ${s.fog ? 'selected' : ''}>On</option><option value="off" ${s.fog ? '' : 'selected'}>Off</option></select></label>
         <label>Day and night <select id="stNights"><option value="on" ${s.nights ? 'selected' : ''}>On</option><option value="off" ${s.nights ? '' : 'selected'}>Off</option></select></label>
         <label>Guns' reach at night <select id="stNightReach">${NIGHT_REACH.map((n) => `<option value="${n}" ${n === s.nightReach ? 'selected' : ''}>${share(n)}</option>`).join('')}</select></label>
+        <label>Playtest: Spells from a cliff's shadow <select id="stSpellShadow"><option value="off" ${s.spellShadow ? '' : 'selected'}>Reach the cliff (default)</option><option value="on" ${s.spellShadow ? 'selected' : ''}>Stopped by the cliff</option></select></label>
+        <label>Playtest: an islet's shadow <select id="stIsletShadow">${ISLET_SHADOW.map((n) => `<option value="${n}" ${n === s.isletShadow ? 'selected' : ''}>${n} cells a level${n === NS.SHADOW ? ' (default)' : ''}</option>`).join('')}</select></label>
       </div>
       <p class="level">With the fog of war, the islands you have not explored lie under a dark haze, and what stands on them is
         hidden until your Priest, carriers, buildings or bridges come within sight; what you have explored stays in view. A
@@ -764,12 +770,19 @@ export class Hud {
       <p class="level">A day lasts ${NS.DAY_SECONDS / 60} minutes and a night ${NS.NIGHT_SECONDS / 60}, from a morning at the start of the battle. At night
         guns reach less far: the setting is how much under a new moon; a quarter moon takes three quarters of that, the full
         moon half, the Sun's guns lose more and Thunder's none (rings show how far). The moon also strengthens Rain, the
-        day the Sun, and a Sacrifice waits for the sun; How to play has the rest. Off, it is always day, as in the original.</p>`,
+        day the Sun, and a Sacrifice waits for the sun; How to play has the rest. Off, it is always day, as in the original.</p>
+      <p class="level">The two playtest settings try out fire across levels on tiered islands (How to play, Fighting) and may
+        change: whether a Spell cast from a cliff's shadow reaches what stands on the cliff (as any Spell does by default) or
+        is stopped by the cliff; and how far the shadow of an islet laid off a bridge reaches, ${NS.SHADOW} cells a level as a
+        cliff's or shorter, so that a gun on an islet can answer one parked under it sooner.</p>`,
     [{ label: 'Back', act: () => back() }, {
       label: 'Save', main: true,
       act: () => {
         const box = $('modalBox');
-        saveSettings({ fog: box.querySelector('#stFog').value === 'on', nights: box.querySelector('#stNights').value === 'on', nightReach: Number(box.querySelector('#stNightReach').value) });
+        saveSettings({
+          fog: box.querySelector('#stFog').value === 'on', nights: box.querySelector('#stNights').value === 'on', nightReach: Number(box.querySelector('#stNightReach').value),
+          spellShadow: box.querySelector('#stSpellShadow').value === 'on', isletShadow: Number(box.querySelector('#stIsletShadow').value),
+        });
         back();
       },
     }]);
@@ -857,7 +870,7 @@ export class Hud {
       <li><b>Camera:</b> drag to orbit · right-drag or Shift-drag to pan · scroll or pinch to zoom · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> pan · <kbd>Q</kbd><kbd>E</kbd> turn (on tiered islands: the level, below)</li>
       <li><b>Select:</b> click a unit or building. With a Golem or air ship selected, click a geyser to collect, a downed enemy Priest to capture him, or ground to send it there. With your Priest selected, click ground to walk, or your Altar to perform a sacrifice.</li>
       <li><b>Several at once:</b> <kbd>Shift</kbd>-click Golems and air ships to add or remove them · double-click one for all of its kind on the screen · <kbd>Ctrl</kbd>-drag (<kbd>⌘</kbd>-drag on a Mac) a box around them. An order then goes to all. <kbd>I</kbd> picks the next idle one.</li>
-      <li><b>Bridges:</b> click a piece (or <kbd>1</kbd>–<kbd>6</kbd>), then the map. <kbd>R</kbd> rotates. Pieces join only by their ends; the yellow dot marks the cell under the cursor. While you hold a piece, markers float over your bridges’ open ends, and the piece snaps onto the one nearest the pointer (or the rim of your island). On tiered islands a piece is laid on the level shown by the pieces: <kbd>Q</kbd> goes a level down, <kbd>E</kbd> up. Where a bridge joins another level a lift stands; walkers ride it slowly, and its car takes every hit on them (its bar shows what is left) until it bursts and its bridge falls. Flyers hunt in a sphere about their base, reaching other levels; a Sun Disc Thrower throws level or up, never down.</li>
+      <li><b>Bridges:</b> click a piece (or <kbd>1</kbd>–<kbd>6</kbd>), then the map. <kbd>R</kbd> rotates. Pieces join only by their ends; the yellow dot marks the cell under the cursor. While you hold a piece, markers float over your bridges’ open ends, and the piece snaps onto the one nearest the pointer (or the rim of your island). On tiered islands a piece is laid on the level shown by the pieces: <kbd>Q</kbd> goes a level down, <kbd>E</kbd> up. Where a bridge joins another level a lift stands; walkers ride it slowly, and its car takes every hit on them (its bar shows what is left) until it bursts and its bridge falls. Flyers hunt in a sphere about their base, reaching other levels. Guns fire across levels (How to play has how): a gun’s rings show each level it fires at, from the edge of the cliff’s shadow; while you hold a piece or a gun, violet stripes show through the rock the ground a cliff hides from the guns on it, and red stripes the dead ground of the gun you lay or select; pips under a gun’s bar count its shells to the next that strays.</li>
       <li><b>Build:</b> click a card, then the map. <kbd>R</kbd> turns cannons. Hold <kbd>Shift</kbd> to build several. Rings in each Fury’s colour show your Energy (the ones that count for the spot light up, and the tip says what is missing); yellow, the gun’s range. The dots on a card are the Energy it needs.</li>
       <li><b>Cancel:</b> right-click or <kbd>Esc</kbd> · <b>Pause:</b> <kbd>Space</kbd> · <b>Speed:</b> <kbd>+</kbd> / <kbd>−</kbd> · <b>Salvage:</b> <kbd>Delete</kbd></li>
       <li><b>Look:</b> <kbd>H</kbd> your Temple · <kbd>P</kbd> your Priest · <kbd>F</kbd> follow the selected unit · click or drag on the minimap</li>
@@ -937,11 +950,23 @@ export class Hud {
         it, and a Priest in it is thrown onto the ground below, knocked out. <b>Cover:</b> a unit with a building,
         a tree or a house between it and a gun, within ${NS.COVER} cells of it, cannot be hit by that gun (an
         enemy building in the way takes the shot); a gun a level or more above fires down over cover, and
-        flyers and Spells strike from above. On tiered islands a gun hits ${NS.HIGH_HIT * 100}% harder for each level its
-        target stands below it (${NS.HIGH_HIT * 100}% softer for each above) and reaches ${NS.HIGH_REACH * 100}% farther
-        for each level down; not at flyers, nor the Disc Thrower. A Priest has a ward: no single hit takes more
+        flyers and Spells strike from above. A Priest has a ward: no single hit takes more
         than ${NS.PRIEST_WARD} off him, so no one shot knocks him out. Select a gun of yours and point at an enemy:
-        the tip says what its hits are multiplied by.</p>
+        the tip says what its hits are multiplied by, or why it cannot fire at it.</p>
+      <p><b>Fire across levels</b> (tiered islands). A gun reaches ${Math.round(NS.HIGH_REACH * 100)}% farther for each level a target on
+        the ground stands below it, but less true: every ${nth(Math.round(NS.MISS_AT / NS.MISS_POINTS[1]))} shell it fires a level down strays, every
+        ${nth(Math.round(NS.MISS_AT / NS.MISS_POINTS[2]))} two levels down, counted whatever it fires at (the pips under its bar count them, the
+        last lit red before one strays). A stray shell falls ${NS.STRAY_CELLS} cells to the side for each level and hits whatever
+        stands there as it would have hit its target, yours too. A shell fired up lands ×${NS.CLIMB_HIT} as hard for each level it
+        climbs. No gun fires straight down: a cliff hides the ground within ${NS.SHADOW} cells of its foot
+        (${NS.SHADOW * 2} two levels down) from the guns on it, and them from that ground, so neither fires at the other; while you
+        hold a piece or a gun, violet stripes show it through the rock, and red stripes the dead ground of a gun you lay or
+        select. Within a cliff’s shadow what stands on the island is shielded from below by its rock too (from farther
+        out, guns below fire up at it), but a unit laid off a bridge is one body with its islet, so guns below can hit
+        it from anywhere in their reach, as they hit a walker on a bridge or riding a lift above them (the lift takes
+        it). The Sun Disc Thrower throws level or up, never down, and up only at what has nothing under it. Shots at
+        flyers go as on one level. Two playtest settings (Settings) try out a Spell stopped by a cliff’s shadow and a
+        shorter shadow under an islet.</p>
       <h3>Fog of war</h3>
       <p>Unless it is turned off in Settings, a battle begins with only your home island explored, and the islets
         just off its shore. The rest of the islands lie under a dark haze, and what is on ground you have not explored is

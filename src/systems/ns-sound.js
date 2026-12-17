@@ -3,7 +3,9 @@
  * netstorm-web's repository like the sprites (they are not part of this repository). What plays
  * when follows netstorm-web's client (sound.ts, match.ts, renderer.ts, controls.ts): the sounds of
  * the battle's events, guns firing and shells landing, a loop while something is built, a unit
- * answering when picked or ordered, the wind with far-off cries, and the Fury tracks in turn.
+ * answering when picked or ordered, the wind with far-off cries, and the Fury tracks in turn. A
+ * shell that strays (on tiered islands, the house rules' fire across levels) comes down with a dull
+ * thud made here, for the original has no sound for a miss.
  *
  * A sound with a place is louder the nearer it is to what the camera looks at and is panned to its
  * side of the screen.
@@ -240,6 +242,42 @@ AFRAME.registerSystem('ns-sound', {
     }
   },
 
+  /**
+   * A stray shell coming down (fire across levels): a dull thud, made here, for the original has no
+   * sound for a miss: a low knock falling in pitch, and a short breath of dust.
+   */
+  thud(at) {
+    const now = performance.now();
+    if (!this.settings.sound || now - (this.last.get('thud') ?? -Infinity) < MIN_GAP_MS) return;
+    this.last.set('thud', now);
+    this.played.push('thud');
+    this.playedCount = (this.playedCount ?? 0) + 1;
+    if (this.played.length > 50) this.played.shift();
+    const ctx = this.audio();
+    if (!ctx || ctx.state !== 'running') return;
+    const { volume, pan } = this.where(at), t0 = ctx.currentTime, out = ctx.createGain(), panner = ctx.createStereoPanner();
+    panner.pan.value = pan;
+    out.gain.value = 0.55 * volume;
+    out.connect(panner).connect(this.sfx);
+    const knock = ctx.createOscillator(), fade = ctx.createGain();
+    knock.frequency.setValueAtTime(120, t0);
+    knock.frequency.exponentialRampToValueAtTime(42, t0 + 0.22);
+    fade.gain.setValueAtTime(0.9, t0);
+    fade.gain.exponentialRampToValueAtTime(0.001, t0 + 0.32);
+    knock.connect(fade).connect(out);
+    knock.start(t0);
+    knock.stop(t0 + 0.35);
+    const len = Math.floor(ctx.sampleRate * 0.25), buf = ctx.createBuffer(1, len, ctx.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len) ** 3;
+    const dust = ctx.createBufferSource(), low = ctx.createBiquadFilter(), soft = ctx.createGain();
+    low.type = 'lowpass';
+    low.frequency.value = 380;
+    soft.gain.value = 0.6;
+    dust.buffer = buf;
+    dust.connect(low).connect(soft).connect(out);
+    dust.start(t0);
+  },
+
   /** A unit's own sound for what it does (sounds.json `units`), if it has one. */
   unit(type, what, at) {
     this.play(SOUNDS.units[type]?.[what], at);
@@ -445,14 +483,15 @@ AFRAME.registerSystem('ns-sound', {
       if (this.shots.has(key) || G.world.tick < shot.leave) continue;
       const gun = shot.gun, missile = NS.MISSILES[gun.type];
       const from = new THREE.Vector3(wx(gun.x + gun.fx / 2), 0, wz(gun.y + gun.fy / 2));
-      this.shots.set(key, { to: new THREE.Vector3(wx(shot.x + 0.5), 0, wz(shot.y + 0.5)), missile, blocked: shot.blocked, shooter: gun.type });
+      this.shots.set(key, { to: new THREE.Vector3(wx(shot.x + 0.5), 0, wz(shot.y + 0.5)), missile, blocked: shot.blocked, miss: !!shot.miss, shooter: gun.type });
       this.unit(gun.type, 'fire', from);
       if (missile) this.unit(missile.type, 'fire', from);
     }
     for (const [key, s] of this.shots) {
       if (live.has(key)) continue;
       this.shots.delete(key);
-      if (s.blocked) this.play('sunfenceimpact', s.to);
+      if (s.miss) this.thud(s.to);
+      else if (s.blocked) this.play('sunfenceimpact', s.to);
       else if (s.missile) {
         this.unit(s.missile.type, 'impact', s.to);
         if (s.shooter === 'raincannon') this.play(`icecannonimpact${1 + (G.world.tick % 4)}`, s.to);

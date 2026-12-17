@@ -5,19 +5,50 @@
  * thing and the one under the cursor, with a tooltip.
  *
  * Enemy reach shows while a piece or a building is in hand, for an enemy gun under the cursor or
- * selected, and always when "show enemy ranges" is on (G key).
+ * selected, and always when "show enemy ranges" is on (G key). On tiered islands a gun's reach is
+ * a sheet on each level it fires at, filled only where it can fire (reach.js); while a piece or a
+ * building is in hand only the enemy's sheets on the level it would be laid on show. A cliff's
+ * shadow is drawn through the rock (ns-shadow): every cliff's while a piece or a gun is in hand, and
+ * the dead ground of the gun being laid or of the one selected. A unit about to be laid off a
+ * bridge has its islet's underside outlined in red: one body with it, it can be hit from below.
  */
 import { NS, G, ME, defs, facingText, WORLD, wx, wz, origin, errorText, FURY_COLOR } from '../state.js';
 import { HEIGHTS, TIER, LEVEL_NAMES, groundAt, placeAt } from '../heights.js';
 import { snapPiece, openEnds } from '../snap.js';
 import { energyAt, sourceOf, energyTip } from '../energy.js';
-import { reachOf, reachOfBuilding, isGun } from '../reach.js';
+import { reachOf, reachOfBuilding, isGun, firesShells } from '../reach.js';
 import { seenAt, seenEntity } from '../fog.js';
 
 const { THREE } = AFRAME;
 const KIND_COLOR = { mine: '#ffd27a', foe: '#ff5a4a' };
 // Energy rings in their Fury's colour ('energy:w' ...), brighter where they count for the site
 const ENERGY_LETTERS = { w: 'wind', r: 'rain', t: 'thunder', s: 'sun' };
+/** How far below its ground an islet's underside is outlined (ns-terrain draws an islet's rock about
+ * so deep). */
+const UNDERSIDE = 1.3;
+
+/**
+ * The cells of a reach sheet's mask (reach.js) that hold `value`, as flat quads, a run of them
+ * along a row one quad, in the scene's cells: the sheet filled only where its gun fires.
+ */
+function cellsGeometry(mask, value) {
+  const pos = [], idx = [];
+  for (let j = 0; j < mask.h; j++) {
+    for (let i = 0; i < mask.w;) {
+      if (mask.cells[j * mask.w + i] !== value) { i++; continue; }
+      let e = i;
+      while (e < mask.w && mask.cells[j * mask.w + e] === value) e++;
+      const x0 = wx(mask.x0 + i), x1 = wx(mask.x0 + e), z0 = wz(mask.y0 + j), n = pos.length / 3;
+      pos.push(x0, 0, z0, x1, 0, z0, x1, 0, z0 + 1, x0, 0, z0 + 1);
+      idx.push(n, n + 2, n + 1, n, n + 3, n + 2);
+      i = e;
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  return geo;
+}
 
 /** A grid of cells fading out from the middle: the level a piece is laid on (tiered islands). */
 function levelGrid() {
@@ -79,8 +110,22 @@ AFRAME.registerComponent('ns-placement', {
     this.hoverRing = new THREE.Mesh(new THREE.RingGeometry(0.85, 1, 40), see('#ffffff', 0.5));
     this.selRing.rotation.x = this.hoverRing.rotation.x = -Math.PI / 2;
     this.root.add(this.arrow, this.selRing, this.hoverRing, this.grid, this.shaft);
+    // tiered islands: the underside of the islet a unit laid off a bridge would stand on, seen
+    // through the rock
+    this.underside = new THREE.Group();
+    this.underside.visible = false;
+    this.undersideMat = new THREE.MeshBasicMaterial({ color: '#ff3b30', transparent: true, opacity: 0.9, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+    this.root.add(this.underside);
     this.tip = document.getElementById('tip');
     this.showEnemyReach = false;
+    // a new battle's rings are its own
+    this.el.sceneEl.addEventListener('ns-new-game', () => this.dropShapes());
+  },
+
+  /** Every reach shape kept for reuse, let go. */
+  dropShapes() {
+    for (const g of this.shapes.values()) { this.root.remove(g); g.traverse((o) => o.geometry?.dispose()); }
+    this.shapes.clear();
   },
 
   toggleEnemyReach() {
@@ -146,11 +191,12 @@ AFRAME.registerComponent('ns-placement', {
 
   /**
    * A reach shape on the ground: a translucent fill with a bright edge; with tiered islands at the
-   * height of the ground it reaches from (its `at`, or the circle's middle), or at its own (`h`).
+   * height of the ground it reaches from (its `at`, or the circle's middle), or at its own (`h`),
+   * and a gun's filled only on the cells of its `mask` it fires at.
    */
   shape(shape, tone) {
     const [ax, ay] = shape.at ?? shape.circle ?? shape.poly[0], base = shape.h ?? placeAt(ax, ay);
-    const key = `${tone}:${JSON.stringify(shape.circle ?? shape.poly)}:${base}`;
+    const key = `${tone}:${JSON.stringify(shape.circle ?? shape.poly)}:${base}:${shape.mask?.key ?? ''}`;
     let g = this.shapes.get(key);
     if (!g) {
       g = new THREE.Group();
@@ -164,8 +210,8 @@ AFRAME.registerComponent('ns-placement', {
         g.add(ring, disc);
       } else {
         const pts = shape.poly.map(([x, y]) => new THREE.Vector2(wx(x), -wz(y)));
-        const fill = new THREE.Mesh(new THREE.ShapeGeometry(new THREE.Shape(pts)), m.fill);
-        fill.rotation.x = -Math.PI / 2;
+        const fill = new THREE.Mesh(shape.mask ? cellsGeometry(shape.mask, 1) : new THREE.ShapeGeometry(new THREE.Shape(pts)), m.fill);
+        if (!shape.mask) fill.rotation.x = -Math.PI / 2;
         fill.position.y = 0.1;
         g.add(fill);
         // the edge, as thin flat strips
@@ -185,6 +231,25 @@ AFRAME.registerComponent('ns-placement', {
     g.userData.used = true;
   },
 
+  /** The outline of an islet's underside under a footprint (w × h cells at x, y), its ground at
+   * height `base`. */
+  outlineUnder(x, y, w, h, base) {
+    const u = this.underside;
+    if (u.userData.size !== `${w}x${h}`) {
+      for (const strip of [...u.children]) { u.remove(strip); strip.geometry.dispose(); }
+      for (const [len, sx, sz, turn] of [[w, w / 2, 0, 0], [w, w / 2, h, 0], [h, 0, h / 2, 1], [h, w, h / 2, 1]]) {
+        const strip = new THREE.Mesh(new THREE.PlaneGeometry(len + 0.16, 0.16), this.undersideMat);
+        strip.rotation.set(-Math.PI / 2, 0, turn ? Math.PI / 2 : 0);
+        strip.position.set(sx, 0, sz);
+        strip.renderOrder = 12;
+        u.add(strip);
+      }
+      u.userData.size = `${w}x${h}`;
+    }
+    u.position.set(wx(x), base - UNDERSIDE, wz(y));
+    u.visible = true;
+  },
+
   tick() {
     if (!G.view) return;
     const game = this.el.sceneEl.systems['ns-game'];
@@ -195,8 +260,14 @@ AFRAME.registerComponent('ns-placement', {
     // (the guns the fog of war hides are not shown: src/fog.js)
     const enemyGuns = () => [...G.view.entities.values()].filter((e) => e.kind === 'building' && e.owner && G.world.hostile(ME, e.owner) && !e.rising && isGun(defs.get(e.type)) && seenEntity(G.world, e));
     let showEnemies = this.showEnemyReach;
+    // tiered islands: the level a piece or a building in hand would be laid on (only the enemy's
+    // sheets there show), every cliff's shadow while a piece or a gun is in hand, and the dead
+    // ground of the gun being laid or selected (ns-shadow)
+    let onLevel = null, band = false;
+    const dead = [];
     this.grid.visible = false;
     this.shaft.visible = false;
+    this.underside.visible = false;
     if (tool.kind !== 'piece' || !at) this.markEnds(null, null);
 
     if (at && tool.kind === 'piece') {
@@ -233,12 +304,25 @@ AFRAME.registerComponent('ns-placement', {
         }
         bad = !!err;
         showEnemies = true;
+        if (HEIGHTS.on) { onLevel = HEIGHTS.active; band = true; }
       }
     } else if (at && tool.kind === 'build') {
       const def = defs.get(tool.type), a = NS.anchorFor(def, at.x, at.y), aims = NS.hasFacing(def);
       const err = G.view.canBuild({ player: ME, type: def.id, ...a, ...(aims ? { facing: G.facing } : {}) });
       for (let i = 0; i < def.footX * def.footY; i++) this.cell(cells++, a.x + (i % def.footX), a.y + Math.floor(i / def.footX), !err);
-      for (const s of reachOf(def, a.x, a.y, G.facing)) this.shape(s, s.kind === 'energy' ? `energy:${sourceOf({ kind: 'building', type: def.id, owner: ME })?.letter ?? 's'}:on` : 'mine');
+      for (const s of reachOf(def, a.x, a.y, G.facing)) {
+        this.shape(s, s.kind === 'energy' ? `energy:${sourceOf({ kind: 'building', type: def.id, owner: ME })?.letter ?? 's'}:on` : 'mine');
+        if (s.mask) dead.push(s.mask);
+      }
+      // off a bridge's end it would stand on an islet of its own, one body with it: open to fire
+      // from below
+      const site = { kind: 'building', type: def.id, x: a.x, y: a.y, fx: def.footX, fy: def.footY };
+      const islet = HEIGHTS.on && G.view.terrain[a.y * WORLD + a.x] === 0;
+      if (HEIGHTS.on) {
+        onLevel = NS.levelOf(G.world, site);
+        band = firesShells(def);
+        if (islet && !err) this.outlineUnder(a.x, a.y, def.footX, def.footY, onLevel * TIER);
+      }
       power = energyAt(def, a.x, a.y);
       if (power.need.length) {
         // every ring of Energy the player has, in its Fury's colour; bright where it counts here
@@ -258,20 +342,32 @@ AFRAME.registerComponent('ns-placement', {
       tip = err === 'no energy' ? energyTip(power)
         : err ? errorText(err)
           : `Click to build ${def.name} (${def.cost})${aims ? ` · ${facingText(def, G.facing)} · R to turn` : ''}${power.need.length ? ` · ${energyTip(power)}` : ''}`;
+      if (islet && !err) tip += ' · one body with its islet: it can be hit from below';
       bad = !!err;
       showEnemies = true;
     }
 
     // the selected gun's reach, and the one under the cursor
     const hov = tool.kind === 'select' ? G.hoverPick ?? (at ? seenAt(G.world, at.x, at.y) : null) : null;
-    for (const e of [G.selected !== null ? G.view.entities.get(G.selected) : null, hov]) {
+    const sel = G.selected !== null ? G.view.entities.get(G.selected) : null;
+    for (const e of [sel, hov]) {
       // a Temple's or Generator's ring of Energy, in its Fury's colour
       const src = e?.kind === 'building' && !e.rising && tool.kind === 'select' ? sourceOf(e) : null;
       if (src) this.shape({ circle: [e.x + e.fx / 2, e.y + e.fy / 2, G.view.energyRange] }, `energy:${src.letter}:on`);
       if (e?.kind !== 'building' || !isGun(defs.get(e.type)) || e.rising) continue;
-      for (const s of reachOfBuilding(e)) if (s.kind !== 'energy') this.shape(s, e.owner === ME ? 'mine' : 'foe');
+      for (const s of reachOfBuilding(e)) {
+        if (s.kind === 'energy') continue;
+        this.shape(s, e.owner === ME ? 'mine' : 'foe');
+        if (s.mask && e === sel) dead.push(s.mask);
+      }
     }
-    if (showEnemies) for (const b of enemyGuns()) for (const s of reachOfBuilding(b)) if (s.kind !== 'energy') this.shape(s, 'foe');
+    if (showEnemies) {
+      for (const b of enemyGuns()) {
+        for (const s of reachOfBuilding(b)) if (s.kind !== 'energy' && (onLevel === null || s.level === undefined || s.level === onLevel)) this.shape(s, 'foe');
+      }
+    }
+    this.shadow ??= this.el.sceneEl.querySelector('[ns-shadow]')?.components['ns-shadow'];
+    this.shadow?.show(band, dead);
 
     for (let i = cells; i < this.cells.length; i++) this.cells[i].visible = false;
     for (let i = ends; i < this.ends.length; i++) this.ends[i].visible = false;

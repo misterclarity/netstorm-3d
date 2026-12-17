@@ -20,5 +20,6 @@ import './components/ns-td.js';
 import './components/ns-units.js';
 import './components/ns-effects.js';
 import './components/ns-placement.js';
+import './components/ns-shadow.js';
 import './components/ns-dungeon.js';
 import './components/ns-raid.js';

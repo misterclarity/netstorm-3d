@@ -13,11 +13,16 @@
  *   … TRACE=1 ECON=1                                       # each side's income every five minutes
  *   SPELLS=obelisks npm run ai:arena                       # the skirmish's Spells setting (none, obelisks, prayer)
  *   NIGHTS=off npm run ai:arena                            # no nights (on, at -25%, as the Settings' defaults)
+ *   HEIGHTS=tiered npm run ai:arena                        # islands on three levels, as the skirmish menu's Heights
+ *   … ISLET_SHADOW=6 SPELL_SHADOW=on                       # and the playtest settings of fire across levels
  *   MEMO=off npm run ai:arena                              # without the worker's cache, to measure what it saves
  *
  * A side is a level (easy, normal, hard, and any added to the table) or idle. Side 1 plays Wind,
  * side 2 Rain, on four islands with 2000 Storm Power, as the menu's defaults. Each move is worked
- * out on a copy of the world with the worker's cache, as in the game.
+ * out on a copy of the world with the worker's cache, as in the game. On tiered islands the levels
+ * are given as the menu gives them at side 2's level (at Hard the homes by the seed, at Easy and
+ * Normal on the middle level), and each match says on which levels the homes stand; the shells
+ * that strayed are counted for the side that fired them.
  */
 import * as esbuild from 'esbuild';
 import { resolve } from 'node:path';
@@ -46,10 +51,22 @@ export async function match(seed, side1, side2, minutes, trace = false, tune = n
   world.nights = process.env.NIGHTS !== 'off';
   world.nightShare = 0.25;
   settleResidences(world, seed);
+  // HEIGHTS=tiered: islands on three levels as the skirmish menu sets them (src/heights.js), with
+  // the playtest settings of fire across them (src/settings.js; by default as there)
+  world.isletShadow = NS.ISLET_SHADOWS.includes(Number(process.env.ISLET_SHADOW)) ? Number(process.env.ISLET_SHADOW) : NS.SHADOW;
+  world.spellShadow = process.env.SPELL_SHADOW === 'on';
+  if (process.env.HEIGHTS === 'tiered') {
+    const { G } = await import('./src/state.js');
+    const { resetHeights } = await import('./src/heights.js');
+    G.world = world;
+    resetHeights(true, seed, options.difficulty);
+  }
+  const homes = [1, 2].map((p) => { const t = world.templeOf(p); return world.tiered && t ? world.level[t.y * NS.W + t.x] : 0; });
+  const strayed = new WeakSet();
   const memory = { 1: NS.createAiMemory(seed + 1), 2: NS.createAiMemory(seed + 2) };
   const every = (p) => Math.round(NS.DIFFICULTY[levels[p]].moveSeconds * NS.TPS);
   const stat = () => ({ crystals: 0, built: 0, guns: 0, pieces: 0, lost: 0, downs: 0, captures: 0, moveMs: 0, moves: 0, rejected: 0,
-    spells: 0, casts: 0, spellKills: 0, spellOwn: 0 });
+    spells: 0, casts: 0, spellKills: 0, spellOwn: 0, strays: 0 });
   const stats = { 1: stat(), 2: stat() };
   const ticks = Math.round(minutes * 60 * NS.TPS);
   let firstDown = null;
@@ -83,6 +100,8 @@ export async function match(seed, side1, side2, minutes, trace = false, tune = n
     // where each carrier was and what it was doing, for the trace of one that is lost
     const carriers = trace ? new Map([...world.entities.values()].filter((e) => e.kind === 'transport').map((e) => [e.id, { x: e.x, y: e.y, goal: e.goal, cargo: e.carrying !== null }])) : null;
     world.step(commands);
+    // the shells that stray (fire across levels), once each, for the side that fired them
+    for (const s of world.shots) if (s.miss && !strayed.has(s)) { strayed.add(s); if (stats[s.gun.owner]) stats[s.gun.owner].strays++; }
     // DIAG=16: in the 16th minute, why side 1 lays no gun that reaches the enemy Temple
     if (process.env.DIAG && world.tick === Math.round(Number(process.env.DIAG) * 60 * NS.TPS)) {
       const foe = world.templeOf(2), view = world.view(), tally = {};
@@ -202,7 +221,8 @@ export async function match(seed, side1, side2, minutes, trace = false, tune = n
   }
   for (const p of [1, 2]) stats[p].moveMs = stats[p].moves ? Math.round(stats[p].moveMs / stats[p].moves) : 0;
   return { seed, side1, side2, winner: world.winner, minutes: +(world.tick / NS.TPS / 60).toFixed(1),
-    firstDown: firstDown === null ? null : +(firstDown / NS.TPS / 60).toFixed(1), stats };
+    firstDown: firstDown === null ? null : +(firstDown / NS.TPS / 60).toFixed(1), stats, homes: world.tiered ? homes : null,
+    isletShadow: world.isletShadow, spellShadow: world.spellShadow };
 }`;
 
 // a child: one match, printed as a line of JSON
@@ -248,7 +268,7 @@ const run = (spec) => new Promise((done) => {
       const line = stdout.trim().split('\n').pop();
       try { results.push(JSON.parse(line)); } catch { console.error(`match ${spec} failed: ${stderr || error?.message}`); }
       const r = results.at(-1);
-      if (r) console.error(`  ${r.side1} vs ${r.side2}, seed ${r.seed}: ${r.winner === null ? 'no winner' : `side ${r.winner} (${r.winner === 1 ? r.side1 : r.side2})`} at ${r.minutes} min`);
+      if (r) console.error(`  ${r.side1} vs ${r.side2}, seed ${r.seed}${r.homes ? ` (homes on levels ${r.homes.join(' and ')})` : ''}: ${r.winner === null ? 'no winner' : `side ${r.winner} (${r.winner === 1 ? r.side1 : r.side2})`} at ${r.minutes} min`);
       done();
     });
 });
@@ -256,7 +276,9 @@ const started = Date.now();
 await Promise.all(Array.from({ length: jobs }, async () => { while (queue.length) await run(queue.shift()); }));
 
 console.log(`\n${results.length} matches, ${minutes} minutes each at most, ${((Date.now() - started) / 60000).toFixed(1)} min to play\n`);
-console.log(`${process.env.SPELLS ? `Spells: ${process.env.SPELLS}\n` : ''}pairing          wins (side 1 / side 2 / none)   minutes to win   first Priest down   Priests down 1/2   crystals 1/2   guns 1/2   move ms 1/2   spells had/cast/killed/own 1 · 2`);
+const tiered = process.env.HEIGHTS === 'tiered';
+console.log(`${process.env.SPELLS ? `Spells: ${process.env.SPELLS}\n` : ''}${tiered ? `Tiered islands (an islet's shadow ${results[0]?.isletShadow} cells a level; Spells from a cliff's shadow ${results[0]?.spellShadow ? 'stopped at the cliff' : 'as ever'})\n` : ''}`
+  + `pairing          wins (side 1 / side 2 / none)   minutes to win   first Priest down   Priests down 1/2   crystals 1/2   guns 1/2   move ms 1/2   spells had/cast/killed/own 1 · 2${tiered ? '   strays 1/2' : ''}`);
 for (const [a, b] of pairs) {
   const rs = results.filter((r) => r.side1 === a && r.side2 === b);
   const w1 = rs.filter((r) => r.winner === 1), w2 = rs.filter((r) => r.winner === 2), none = rs.length - w1.length - w2.length;
@@ -266,5 +288,6 @@ for (const [a, b] of pairs) {
     + `${`${avg(rs.map((r) => r.stats[1].downs))}/${avg(rs.map((r) => r.stats[2].downs))}`.padEnd(19)}`
     + `${`${avg(rs.map((r) => r.stats[1].crystals))}/${avg(rs.map((r) => r.stats[2].crystals))}`.padEnd(15)}${`${avg(rs.map((r) => r.stats[1].guns))}/${avg(rs.map((r) => r.stats[2].guns))}`.padEnd(11)}`
     + `${`${avg(rs.map((r) => r.stats[1].moveMs))}/${avg(rs.map((r) => r.stats[2].moveMs))}`.padEnd(14)}`
-    + [1, 2].map((p) => ['spells', 'casts', 'spellKills', 'spellOwn'].map((k) => avg(rs.map((r) => r.stats[p][k] ?? 0))).join('/')).join(' · '));
+    + [1, 2].map((p) => ['spells', 'casts', 'spellKills', 'spellOwn'].map((k) => avg(rs.map((r) => r.stats[p][k] ?? 0))).join('/')).join(' · ')
+    + (tiered ? `   ${avg(rs.map((r) => r.stats[1].strays))}/${avg(rs.map((r) => r.stats[2].strays))}` : ''));
 }

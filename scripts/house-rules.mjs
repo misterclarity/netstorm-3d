@@ -4794,6 +4794,576 @@ export * from './td-map.js';
 export * from './rules/td.js';`,
 });
 
+// Fire across levels on tiered islands (netstorm-3d), whose rules are sim/heights-fire.ts, laid in
+// as rules/heights-fire.ts (EXTRA_FILES, below). It takes the place of the height rule above, by
+// which a gun hit harder for each level down and softer for each up and the Disc Thrower threw up
+// in a half sphere of its reach: the higher gun out-hit the lower at every distance. Now a gun fires
+// down HIGH_REACH (0.15) farther a level, but less true: each shell at a ground target below adds
+// MISS_POINTS to the gun's aim (`aim`, kept beside the lifts' wear and, like it, not in a snapshot),
+// and the shell that brings it to MISS_AT strays, as the gun fires: one level down every 5th shell,
+// two levels down every 3rd, whatever the targets. A stray shell falls STRAY_CELLS a level to the
+// side of the line of fire (the side by the gun's id and the tick, no draw) and harms whatever
+// stands there as it would have harmed its target, friend or foe; a stray Ice Cannon shell throws
+// no shrapnel. A shell fired up lands CLIMB_HIT (0.85) as hard for each level it climbs, one fired
+// down as hard as on its level. And no gun fires straight down: a cliff's shadow, SHADOW cells a
+// level, hides the ground below it from the guns above and those guns from the ground (the walk is
+// in heights-fire.ts). No gun takes a target in it, a building in it does not stop a cannon's line,
+// and a shell whose target went into it meanwhile falls where it was aimed. The Disc Thrower still
+// never throws down, and throws up, within its reach across, at what has nothing under it. A walker
+// on a bridge has nothing under it; a unit laid off a bridge is one body with its islet, open from
+// below; a lift is in no shadow. Two playtest settings (src/settings.js), carried in the hand-off
+// with the rest: `spellShadow`, by which a Spell cast from a cliff's shadow does not reach what
+// stands on the cliff, and `isletShadow`, the shadow an islet laid off a bridge casts (ISLET_SHADOWS). On
+// one level, at air units and on a level map nothing changes.
+CHANGES.push({
+  file: 'rules/combat.ts',
+  why: 'fire across levels',
+  was: `import { tdChill, tdFurther, tdHit } from './td.js';`,
+  now: `import { tdChill, tdFurther, tdHit } from './td.js';
+import { climbHit, MISS_AT, openBelow, pointsDown, shadowed, strayCell } from './heights-fire.js';`,
+}, {
+  file: 'rules/combat.ts',
+  why: 'fire across levels: reach and hits by height',
+  was: `/** (netstorm-3d) How much farther a gun reaches for each level its target stands below it. */
+export const HIGH_REACH = 0.1;
+/** (netstorm-3d) How much harder a gun hits for each level its target stands below it, and how
+ * much softer for each level above. */
+export const HIGH_HIT = 0.2;
+/** (netstorm-3d) The least share of a hit from far below. */
+const LOW_HIT = 0.2;`,
+  now: `/** (netstorm-3d) How much farther a gun reaches for each level a ground target stands below it. */
+export const HIGH_REACH = 0.15;`,
+}, {
+  file: 'rules/combat.ts',
+  why: 'fire across levels: reach and hits by height',
+  was: `  const levels = world.tiered && gun.type !== DISC_THROWER && !airborne(world, target);
+  const height = levels ? Math.max(LOW_HIT, 1 + HIGH_HIT * world.levelsAbove(gun as Entity, target)) : 1;`,
+  now: `  // (fire across levels: a shell fired up lands CLIMB_HIT as hard a level, one fired down as hard
+  // as on its level)
+  const levels = world.tiered && !airborne(world, target);
+  const height = levels ? climbHit(-world.levelsAbove(gun as Entity, target)) : 1;`,
+}, {
+  file: 'rules/combat.ts',
+  why: 'fire across levels: the Disc Thrower throws up at what has nothing under it; no gun fires into a shadow',
+  was: `  // (netstorm-3d) on tiered islands the Sun Disc Thrower throws level or upward, never down: what
+  // stands below it is out of reach, what stands above it in a half sphere of its range
+  if (b.type === DISC_THROWER && world.tiered && !airborne(world, target)) {
+    const up = world.heightOf(target) - world.heightOf(b);
+
+    if (up < -0.01) {
+      return false;
+    }
+
+    if (up > 0.01) {
+      const cx = b.x + (b.fx >> 1), cy = b.y + (b.fy >> 1);
+      const across = Math.max(Math.abs(target.x - cx), Math.abs(target.y - cy));
+
+      if (across * across + up * up > gunReach(world, b, world.def(b.type).range, target) ** 2) {
+        return false;
+      }
+    }
+  }`,
+  now: `  // (netstorm-3d) on tiered islands the Sun Disc Thrower throws level or upward, never down; upward
+  // within its reach across, at what has nothing under it: a walker on a bridge or riding a lift, a
+  // unit laid off a bridge (one body with its islet)
+  if (b.type === DISC_THROWER && world.tiered && !airborne(world, target)) {
+    const up = world.heightOf(target) - world.heightOf(b);
+
+    if (up < -0.01 || (up > 0.01 && !openBelow(world, target))) {
+      return false;
+    }
+  }
+
+  // (netstorm-3d) and no gun aims into a cliff's shadow, nor out of it at the cliff (heights-fire.ts)
+  if (shadowed(world, b, target)) {
+    return false;
+  }`,
+}, {
+  file: 'rules/combat.ts',
+  why: 'fire across levels: the reach is looked at before the shadow, the dearer test',
+  was: `    return hit && aimsAt(world, b, hit) && ring <= gunReach(world, b, def.range, hit) ? hit : null;`,
+  now: `    return hit && ring <= gunReach(world, b, def.range, hit) && aimsAt(world, b, hit) ? hit : null;`,
+}, {
+  file: 'rules/combat.ts',
+  why: 'fire across levels: a cannon fires over what stands in its shadow',
+  was: `    if (hit && r < gunReach(world, b, def.range, hit) && !coverFor(world, b, hit)) {`,
+  now: `    if (hit && r < gunReach(world, b, def.range, hit) && !coverFor(world, b, hit) && !shadowed(world, b, hit)) {`,
+}, {
+  file: 'rules/combat.ts',
+  why: 'fire across levels: a cannon fires over what stands in its shadow',
+  was: `    if (occ?.kind === 'building' && world.hostile(b.owner, occ.owner)) {
+      return null;
+    }`,
+  now: `    // (netstorm-3d) one in the gun's shadow stands below its line
+    if (occ?.kind === 'building' && world.hostile(b.owner, occ.owner) && !shadowed(world, b, occ)) {
+      return null;
+    }`,
+}, {
+  file: 'rules/combat.ts',
+  why: 'fire across levels: a shell fired down strays every so often',
+  was: `  const field = fieldStop(world, b, target);
+  const [x, y] = field ?? [target.x, target.y];`,
+  now: `  const field = fieldStop(world, b, target);
+  // (netstorm-3d) on tiered islands every so many shells fired down stray, as the gun fires: to the
+  // side of the line of fire (heights-fire.ts)
+  const miss = field === null && strays(world, b, target);
+  const [x, y] = field ?? (miss ? strayAt(world, b, target) : [target.x, target.y]);`,
+}, {
+  file: 'rules/combat.ts',
+  why: 'fire across levels: a shell fired down strays every so often',
+  was: `    land: leave + missileTicks(b, field ? { kind: 'cell', x, y } : target),
+    blocked: field !== null,
+    ricochet: false,
+  };`,
+  now: `    land: leave + missileTicks(b, field || miss ? { kind: 'cell', x, y } : target),
+    blocked: field !== null,
+    ricochet: false,
+    ...(miss ? { miss } : {}),
+  };`,
+}, {
+  file: 'rules/combat.ts',
+  why: 'fire across levels: a stray shell harms what stands where it falls',
+  was: `  // A shot into a hostile force field is spent on it.
+  if (shot.blocked) {
+    return;
+  }`,
+  now: `  // A shot into a hostile force field is spent on it.
+  if (shot.blocked) {
+    return;
+  }
+
+  // (netstorm-3d) a stray shell falls where it was sent, on whatever stands there
+  if (shot.miss) {
+    strayHit(world, shot);
+    return;
+  }`,
+}, {
+  file: 'rules/combat.ts',
+  why: 'fire across levels: what went into the gun\'s shadow meanwhile is spared',
+  was: `  // (netstorm-3d) cover takes the shot: a building of the gun's enemy is hit instead, anything
+  // else stops it
+  const cover = shot.ricochet ? null : coverFor(world, gun, target);`,
+  now: `  // (netstorm-3d) what went into the gun's shadow meanwhile is spared: the shell falls where it was
+  // aimed
+  if (!shot.ricochet && shadowed(world, gun, target)) {
+    return;
+  }
+
+  // (netstorm-3d) cover takes the shot: a building of the gun's enemy is hit instead, anything
+  // else stops it
+  const cover = shot.ricochet ? null : coverFor(world, gun, target);`,
+}, {
+  file: 'rules/combat.ts',
+  why: 'fire across levels: a gun\'s aim',
+  was: `/** (netstorm-3d) Cover: of a ground unit, how far back toward the gun it is looked for. */`,
+  now: `/** (netstorm-3d) What a gun's shell at a target adds to its aim (heights-fire.ts MISS_POINTS): at a
+ * ground target a level or two below it on tiered islands, by the nearest whole level; else 0. */
+export function missPoints(world: World, gun: Gun, target: Entity): number {
+  return world.tiered && !airborne(world, target) ? pointsDown(world.levelsAbove(gun as Entity, target)) : 0;
+}
+
+/** (netstorm-3d) Whether a gun's next shell at a target strays: its aim and the shell's points make
+ * MISS_AT. */
+export function nextShotStrays(world: World, gun: Building, target: Entity): boolean {
+  const points = missPoints(world, gun, target);
+  return points > 0 && (world.aim.get(gun.id) ?? 0) + points >= MISS_AT;
+}
+
+/** (netstorm-3d) What fire across levels makes of a gun's shot at a ground target \`down\` whole levels
+ * below it (above it, negative): its reach and its hit multiplied, its points to the aim. */
+export function levelPair(down: number): { reach: number; hit: number; points: number; } {
+  return { reach: 1 + HIGH_REACH * Math.max(0, down), hit: climbHit(-down), points: pointsDown(down) };
+}
+
+/** (netstorm-3d) A gun fires a shell at a target: whether it strays, its aim counted. */
+function strays(world: World, b: Building, target: Entity): boolean {
+  const points = missPoints(world, b, target);
+
+  if (!points) {
+    return false;
+  }
+
+  const aim = (world.aim.get(b.id) ?? 0) + points;
+  world.aim.set(b.id, aim >= MISS_AT ? aim - MISS_AT : aim);
+  return aim >= MISS_AT;
+}
+
+/** (netstorm-3d) Where a gun's stray shell at a target falls: STRAY_CELLS for each level down to the
+ * side of the line of fire, the side by the gun's id and the tick. */
+function strayAt(world: World, b: Building, target: Entity): [number, number] {
+  const levels = Math.round(world.levelsAbove(b, target));
+  return strayCell(b, target, levels, (b.id + world.tick) % 2 === 0 ? 1 : -1);
+}
+
+/** (netstorm-3d) A stray shell lands: it harms what stands on its cell as it would have harmed its
+ * target, friend or foe (a building there, or else the first walker), and pays only for an enemy. */
+function strayHit(world: World, shot: Shot): void {
+  const { gun } = shot;
+  let victim: Living | undefined = world.building(world.occupant[world.at(shot.x, shot.y)] ?? 0);
+
+  for (const e of world.entities.values()) {
+    if (victim) {
+      break;
+    }
+
+    const held = e.kind === 'priest' && (e.state === 'carried' || e.state === 'chained');
+
+    if ((e.kind === 'transport' || e.kind === 'priest') && e.x === shot.x && e.y === shot.y && !held && !airborne(world, e)) {
+      victim = e;
+    }
+  }
+
+  if (victim && victim.hp > 0) {
+    const by = world.hostile(gun.owner, victim.owner) ? gun.owner : 0;
+    damage(world, by, victim, shot.amount * hitFactor(world, gun, victim) * tdHit(world, gun), gun);
+  }
+}
+
+/** (netstorm-3d) Cover: of a ground unit, how far back toward the gun it is looked for. */`,
+}, {
+  file: 'rules/combat.ts',
+  why: 'fire across levels: a gun\'s aim goes with it',
+  was: `  world.entities.delete(b.id);
+
+  if (b.type === OUTPOST && !b.islet) {`,
+  now: `  world.entities.delete(b.id);
+  world.aim.delete(b.id);
+
+  if (b.type === OUTPOST && !b.islet) {`,
+}, {
+  file: 'state.ts',
+  why: 'fire across levels: a stray shell',
+  was: `  /** A ricochet of an Ice Cannon's shell, which strikes whoever it falls on. */
+  ricochet: boolean;`,
+  now: `  /** A ricochet of an Ice Cannon's shell, which strikes whoever it falls on. */
+  ricochet: boolean;
+  /** (netstorm-3d) A shell fired down that strays: it falls on the cell it flies to, whatever is
+   * there (rules/heights-fire.ts). */
+  miss?: boolean;`,
+}, {
+  file: 'snapshot.ts',
+  why: 'fire across levels: a stray shell in the computer\'s copy of the world',
+  was: `  keys(value, ['gun', 'target', 'x', 'y', 'amount', 'leave', 'land', 'blocked', 'ricochet'],
+    'shot');`,
+  now: `  keys(value, ['gun', 'target', 'x', 'y', 'amount', 'leave', 'land', 'blocked', 'ricochet', 'miss'],
+    'shot');`,
+}, {
+  file: 'snapshot.ts',
+  why: 'fire across levels: a stray shell in the computer\'s copy of the world',
+  was: `    ricochet: boolean(value.ricochet, 'shot.ricochet'),
+  };`,
+  now: `    ricochet: boolean(value.ricochet, 'shot.ricochet'),
+    // (netstorm-3d) a stray shell (rules/heights-fire.ts)
+    ...(value.miss === undefined ? {} : { miss: boolean(value.miss, 'shot.miss') }),
+  };`,
+}, {
+  file: 'world.ts',
+  why: 'fire across levels',
+  was: `import { tdCommand, tickTd, type Td } from './rules/td.js';`,
+  now: `import { tdCommand, tickTd, type Td } from './rules/td.js';
+import { ISLET_SHADOWS, SHADOW } from './rules/heights-fire.js';`,
+}, {
+  file: 'world.ts',
+  why: 'fire across levels: a gun\'s aim',
+  was: `  lifts = new Map<string, number>();`,
+  now: `  lifts = new Map<string, number>();
+  /** (netstorm-3d) The aim of each gun that has fired down on tiered islands, by its id: what its
+   * shells have added up to, in MISS_AT parts (rules/heights-fire.ts). Not in a snapshot. */
+  aim = new Map<number, number>();`,
+}, {
+  file: 'world.ts',
+  why: 'fire across levels: the playtest settings',
+  was: `  /** (netstorm-3d) How much shorter a gun's reach is at night, 0 to 1; a setting. */
+  nightShare = 0.25;`,
+  now: `  /** (netstorm-3d) How much shorter a gun's reach is at night, 0 to 1; a setting. */
+  nightShare = 0.25;
+  /** (netstorm-3d) Whether a Spell cast from a cliff's shadow does not reach what stands on the
+   * cliff; a playtest setting (rules/heights-fire.ts). */
+  spellShadow = false;
+  /** (netstorm-3d) The shadow an islet laid off a bridge casts, cells a level (ISLET_SHADOWS); a
+   * playtest setting. */
+  isletShadow = SHADOW;`,
+}, {
+  file: 'world.ts',
+  why: 'fire across levels: the playtest settings in the computer\'s copy of the world',
+  was: `        dungeons: this.dungeons,
+      },`,
+  now: `        dungeons: this.dungeons,
+        spellShadow: this.spellShadow,
+        isletShadow: this.isletShadow,
+      },`,
+}, {
+  file: 'world.ts',
+  why: 'fire across levels: the playtest settings in the computer\'s copy of the world',
+  was: `      world.dungeons = Array.isArray((rules as { dungeons?: unknown; }).dungeons) ? (rules as { dungeons: Dungeon[]; }).dungeons : [];`,
+  now: `      world.dungeons = Array.isArray((rules as { dungeons?: unknown; }).dungeons) ? (rules as { dungeons: Dungeon[]; }).dungeons : [];
+      world.spellShadow = (rules as { spellShadow?: unknown; }).spellShadow === true;
+      const islet = Number((rules as { isletShadow?: unknown; }).isletShadow);
+      world.isletShadow = ISLET_SHADOWS.includes(islet) ? islet : SHADOW;`,
+}, {
+  file: 'view.ts',
+  why: 'fire across levels, declared: what its rules read of the world through a view',
+  was: `  readonly clockSeconds: () => number;`,
+  now: `  readonly clockSeconds: () => number;
+  // (netstorm-3d) the levels of tiered islands, and the playtest settings of fire across them
+  readonly tiered: boolean;
+  readonly level: ArrayLike<number>;
+  readonly spellShadow: boolean;
+  readonly isletShadow: number;`,
+}, {
+  file: 'rules/spells.ts',
+  why: 'fire across levels: a Spell cast from a cliff\'s shadow (a playtest setting)',
+  was: `import { dropCargo } from './movement.js';`,
+  now: `import { dropCargo } from './movement.js';
+import { shadowedAbove } from './heights-fire.js';`,
+}, {
+  file: 'rules/spells.ts',
+  why: 'fire across levels: a Spell cast from a cliff\'s shadow (a playtest setting)',
+  was: `    if (!held && gap(t, e.x, e.y, fx, fy) <= reach * reach) {
+      found.push(e);
+    }`,
+  now: `    // (netstorm-3d) with \`spellShadow\` on, one cast from a cliff's shadow does not reach what
+    // stands on the cliff (rules/heights-fire.ts)
+    if (!held && gap(t, e.x, e.y, fx, fy) <= reach * reach && !(world.spellShadow && shadowedAbove(world, t, e))) {
+      found.push(e);
+    }`,
+}, {
+  file: 'world.ts',
+  why: 'fire across levels: a gun looks for Priests as far as it reaches down',
+  was: `import { landShots, tickBuilding } from './rules/combat.js';`,
+  now: `import { landShots, tickBuilding, HIGH_REACH } from './rules/combat.js';`,
+}, {
+  file: 'world.ts',
+  why: 'fire across levels: a gun looks for Priests as far as it reaches down',
+  was: `    const reach = this.def(building.type).range + Math.max(building.fx, building.fy) + 1;`,
+  now: `    // (netstorm-3d) on tiered islands as far as it reaches two levels down (rules/combat.ts farthest)
+    const range = this.def(building.type).range;
+    const reach = (this.tiered ? Math.round(range * (1 + HIGH_REACH * 2)) : range) + Math.max(building.fx, building.fy) + 1;`,
+}, {
+  file: 'index.ts',
+  why: 'fire across levels: a gun no longer hits harder from above',
+  was: `  HIGH_REACH,
+  HIGH_HIT,
+  SIEGE_GUNS,`,
+  now: `  HIGH_REACH,
+  SIEGE_GUNS,`,
+}, {
+  file: 'index.ts',
+  why: 'fire across levels: its rules for the client and the computer opponent',
+  was: `export * from './rules/td.js';`,
+  now: `export * from './rules/td.js';
+export * from './rules/heights-fire.js';
+export { missPoints, nextShotStrays, levelPair } from './rules/combat.js';`,
+});
+
+// The computer opponent fires across levels too (netstorm-3d). netstorm-web's opponent reckons
+// every gun's reach as on one level: on tiered islands it took the far band of a gun above for out
+// of fire, kept its carriers off a cliff's shadow as if it were under fire, counted a Disc Thrower
+// as a threat to everything below it, and laid guns where they could not fire, a Disc Thrower at a
+// Priest below it, a gun at a mark in its shadow. Now it reads fire across levels (above) as the
+// rules have it, through rules/heights-fire.ts and its own sim/heights-ai.ts, laid in as
+// ai/heights.ts (EXTRA_FILES, below), worked out anew for each move. Its map of the enemy's fire
+// (ai/threat.ts, and the house rules' shotMap of a gun's single hit) reaches as far as each gun
+// reaches the level of each cell, leaves out the cells in the gun's shadow and those a Disc Thrower
+// cannot throw at, and weighs the rest by how much of the fire tells there: the share of the shells
+// fired down that land, the climb's loss of those fired up; a cell in reach is never taken for out
+// of fire, however little tells on it. A gun of its own is laid only where it reaches its mark
+// across the levels between them, the mark out of its shadow (`reaches`), and on an islet over
+// enemy ground in the islet's shadow, where the enemy fires up at it unanswered (one body with its
+// islet), only where no better place is, as under fire. And the guns of both sides weigh in its
+// push, and its own in its siege, by how much of their fire tells on the other side's Temple. With
+// the playtest setting `spellShadow` on, it counts no one on a cliff's higher ground where it would
+// cast a Spell from the cliff's shadow, as the Spell does not reach them. On a level map it reckons
+// as before.
+CHANGES.push({
+  file: 'ai/threat.ts',
+  why: 'the computer fires across levels: its map of the enemy\'s fire',
+  was: `import type { DeepReadonly, WorldView } from '../view.js';`,
+  now: `import type { DeepReadonly, WorldView } from '../view.js';
+import { heightsOf, type Heights } from './heights.js';`,
+}, {
+  file: 'ai/threat.ts',
+  why: 'the computer fires across levels: its map of the enemy\'s fire',
+  was: `  counted: (b: DeepReadonly<Building>) => boolean = () => true,
+): ThreatMap {`,
+  now: `  counted: (b: DeepReadonly<Building>) => boolean = () => true,
+  // (netstorm-3d) fire across the levels of tiered islands, as the move reckons it (ai/heights.ts)
+  heights: Heights = heightsOf(world, me),
+): ThreatMap {`,
+}, {
+  file: 'ai/threat.ts',
+  why: 'the computer fires across levels: its map of the enemy\'s fire',
+  was: `    if (def.group === 'cannon') {
+      const facings: readonly Facing[] = e.type === SUN_CANNON ? FACINGS : [e.facing];`,
+  now: `    // (netstorm-3d) on tiered islands as far as it reaches each cell's level, not into its shadow,
+    // and what of its fire tells there; never 0 where it reaches, which would read as out of fire
+    if (heights.on) {
+      const { cells, shares } = heights.cover(e);
+
+      for (let k = 0; k < cells.length; k++) {
+        grid[cells[k]!]! += Math.max(1, Math.round(def.dps * shares[k]!));
+      }
+
+      continue;
+    }
+
+    if (def.group === 'cannon') {
+      const facings: readonly Facing[] = e.type === SUN_CANNON ? FACINGS : [e.facing];`,
+}, {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: its map of the enemy\'s fire',
+  was: `import { skyCosts, threatMap, type ThreatMap } from './ai/threat.js';`,
+  now: `import { skyCosts, threatMap, type ThreatMap } from './ai/threat.js';
+import { heightsOf, type Heights } from './ai/heights.js';`,
+}, {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: its map of the enemy\'s fire',
+  was: `  /** How much a cell under fire lengthens a bridge for the level played. */`,
+  now: `  /** (netstorm-3d) Fire across the levels of tiered islands, as this move reckons it. */
+  heights: Heights;
+  /** How much a cell under fire lengthens a bridge for the level played. */`,
+}, {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: its map of the enemy\'s fire',
+  was: `  const move: Move = {
+    me,`,
+  now: `  // (netstorm-3d) fire across the levels of tiered islands, worked out for this move alone
+  const heights = heightsOf(world, me);
+  const move: Move = {
+    me,
+    heights,`,
+}, {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: its map of the enemy\'s fire',
+  was: `    threat: threatMap(world, me, seen),`,
+  now: `    threat: threatMap(world, me, seen, heights),`,
+}, {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: its map of the enemy\'s fire',
+  was: `    const hit = (def.dps * shotInterval(def)) / TPS;
+`,
+  now: `    const hit = (def.dps * shotInterval(def)) / TPS;
+
+    // on tiered islands as far as it reaches each cell's level, not into its shadow, and what of a
+    // hit tells there (ai/heights.ts)
+    if (move.heights.on) {
+      const { cells, shares } = move.heights.cover(e);
+
+      for (let k = 0; k < cells.length; k++) {
+        grid[cells[k]!]! += hit * shares[k]!;
+      }
+
+      continue;
+    }
+`,
+}, {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: a gun laid where it reaches its mark',
+  was: `function reaches(
+  def: Readonly<UnitDef>,
+  x: number,
+  y: number,
+  mark: Mark,
+): Facing | undefined | false {`,
+  now: `function reaches(
+  def: Readonly<UnitDef>,
+  x: number,
+  y: number,
+  mark: Mark,
+  heights?: Heights,
+): Facing | undefined | false {
+  // (netstorm-3d) on tiered islands as far as it reaches across the levels between, and nothing in
+  // a cliff's shadow, nor below a Disc Thrower (ai/heights.ts)
+  const range = heights?.on ? heights.rangeAt(def, x, y, mark) : def.range;
+
+  if (range < 0) {
+    return false;
+  }
+`,
+}, ...[
+  `    if (Math.max(dx, dy) > def.range) {`,
+  `  if (dx === 0 && dy > 0 && dy <= def.range) {`,
+  `  if (dy === 0 && dx > 0 && dx <= def.range) {`,
+].map((was) => ({
+  file: 'ai.ts',
+  why: 'the computer fires across levels: a gun laid where it reaches its mark',
+  was,
+  now: was.replace('def.range', 'range'),
+})), {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: a gun laid where it reaches its mark',
+  was: `  marks: readonly Mark[],
+): Facing | undefined | false {
+  for (const mark of marks) {
+    const aim = reaches(def, x, y, mark);`,
+  now: `  marks: readonly Mark[],
+  heights?: Heights,
+): Facing | undefined | false {
+  for (const mark of marks) {
+    const aim = reaches(def, x, y, mark, heights);`,
+}, ...[
+  [`      reachesAny(world.def(b.type), b.x, b.y, marks) !== false`, `      reachesAny(world.def(b.type), b.x, b.y, marks, move.heights) !== false`],
+  [`reaches(world.def(b.type), b.x, b.y, at) !== false`, `reaches(world.def(b.type), b.x, b.y, at, move.heights) !== false`],
+  [`const fit = aims ? (x: number, y: number) => reachesAny(def, x, y, aims) : undefined;`, `const fit = aims ? (x: number, y: number) => reachesAny(def, x, y, aims, move.heights) : undefined;`],
+  [`reachesAny(def, x, y, marks) !== false && clearOfBridges`, `reachesAny(def, x, y, marks, move.heights) !== false && clearOfBridges`],
+  [`const reachesMarks: SiteOk = (def, ax, ay) => reachesAny(def, ax, ay, marks) !== false;`, `const reachesMarks: SiteOk = (def, ax, ay) => reachesAny(def, ax, ay, marks, move.heights) !== false;`],
+  [`reaches(world.def(b.type), b.x, b.y, point) !== false`, `reaches(world.def(b.type), b.x, b.y, point, move.heights) !== false`],
+].map(([was, now]) => ({ file: 'ai.ts', why: 'the computer fires across levels: a gun laid where it reaches its mark', was, now })), {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: an islet over enemy ground in its shadow, as under fire',
+  was: `  const safe = (cell: [number, number]) =>
+    !world.inside(cell[0], cell[1]) || move.threat[world.at(cell[0], cell[1])] === 0;`,
+  now: `  // (netstorm-3d) and on tiered islands not on an islet over enemy ground in its shadow, fired on
+  // from there unanswered (ai/heights.ts)
+  const safe = (cell: [number, number]) =>
+    !world.inside(cell[0], cell[1])
+    || (move.threat[world.at(cell[0], cell[1])] === 0 && !move.heights.exposed(def, cell[0], cell[1]));`,
+}, {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: what of the guns\' fire tells',
+  was: `  const ownDps = world.buildingsOf(me).reduce((sum, b) => sum + groundDps(world.def(b.type)), 0);
+  const enemyDps = move.guns.reduce((sum, b) => sum + groundDps(world.def(b.type)), 0);`,
+  now: `  // (netstorm-3d) on tiered islands each gun by what of its fire tells on the other side's Temple
+  // across the levels between them (ai/heights.ts)
+  const ownDps = world.buildingsOf(me).reduce((sum, b) => sum + groundDps(world.def(b.type)) * move.heights.tells(b), 0);
+  const enemyDps = move.guns.reduce((sum, b) => sum + groundDps(world.def(b.type)) * move.heights.tells(b), 0);`,
+}, {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: what of the guns\' fire tells',
+  was: `      return sum + (reachesAny(def, b.x, b.y, templeMark) !== false ? groundDps(def) : 0);`,
+  now: `      // (netstorm-3d) on tiered islands, what of it tells across the levels to the Temple
+      return sum + (reachesAny(def, b.x, b.y, templeMark, move.heights) !== false ? groundDps(def) * move.heights.tells(b, temple) : 0);`,
+}, {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: a Spell from a cliff\'s shadow (a playtest setting)',
+  was: `import { prayable } from './rules/spells.js';`,
+  now: `import { prayable } from './rules/spells.js';
+import { shadowedAbove } from './rules/heights-fire.js';`,
+}, {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: a Spell from a cliff\'s shadow (a playtest setting)',
+  was: `    if (!('hp' in e) || e.id === t.id || e.hp <= 0 || e.invisible > 0 || !inReach(t, e, range)) {
+      continue;
+    }`,
+  now: `    if (!('hp' in e) || e.id === t.id || e.hp <= 0 || e.invisible > 0 || !inReach(t, e, range)) {
+      continue;
+    }
+
+    // (netstorm-3d) with \`spellShadow\` on, one cast from a cliff's shadow does not reach what stands
+    // on the cliff (rules/spells.ts)
+    if (world.spellShadow && shadowedAbove(world, t, e)) {
+      continue;
+    }`,
+}, {
+  file: 'index.ts',
+  why: 'the computer fires across levels: its reckoning, for the checks',
+  was: `export { missPoints, nextShotStrays, levelPair } from './rules/combat.js';`,
+  now: `export { missPoints, nextShotStrays, levelPair } from './rules/combat.js';
+export * from './ai/heights.js';
+// (netstorm-3d) the guns' choice of a target, which the computer's map of fire is held to (scripts/check.js)
+export { lineTarget, radiusTarget } from './rules/combat.js';`,
+});
+
 /** The house rules' own files, laid into the sim's source as if they were netstorm-web's (named as
  * the changes name files): they are TypeScript of the simulation, and import its modules as its own
  * modules do. */
@@ -4803,6 +5373,8 @@ export const EXTRA_FILES = {
   'city-map.ts': 'sim/city-map.ts',
   'rules/td.ts': 'sim/td.ts',
   'td-map.ts': 'sim/td-map.ts',
+  'rules/heights-fire.ts': 'sim/heights-fire.ts',
+  'ai/heights.ts': 'sim/heights-ai.ts',
 };
 
 /** The files of the sim's source that are changed, named from packages/sim/src as the changes name them. */
