@@ -21,10 +21,13 @@ import { HEIGHTS, TIER } from './heights.js';
 const ARC_TAN = Math.tan(Math.PI / 6);
 /** tan²(30°) is a third: a cell is in the Crossbow's arc when 3·across² <= along² (rules/combat.ts inArc). */
 const ARC_RATIO = 3;
-/** The masks worked out, by gun and level, kept while the terrain and the islet's shadow stay as
- * they were: each cell is walked once. */
-const MASKS = { rev: -1, islet: 0, kept: new Map() };
+/** The masks worked out, by gun and level, kept while the world, its terrain and the islet's shadow
+ * stay as they were: each cell is walked once. */
+const MASKS = { world: null, rev: -1, islet: 0, kept: new Map() };
 const MOST_KEPT = 400;
+/** A number for each world masks are worked out in, for their keys: a new battle's are its own. */
+const WORLDS = new WeakMap();
+let worlds = 0;
 
 /** Where a cannon's line starts along one axis (controls.ts lineStart). */
 function lineStart(d, origin, foot, centre, range) {
@@ -74,8 +77,9 @@ export function reachOf(def, x, y, facing = 0, owner = ME, built = null) {
     const sx = lineStart(dx, x, def.footX, cx, r), sy = lineStart(dy, y, def.footY, cy, r);
     return { poly: rect(sx, sy, dx ? r : 1, dy ? r : 1), kind: 'fire', h };
   };
-  if (!HEIGHTS.on || def.id === 'thunderarcher') {
-    // (the Vander Tower shoots at flyers only, which no level or shadow keeps from it)
+  if (!HEIGHTS.on || !firesShells(def)) {
+    // (the Vander Tower shoots at flyers only, which no level or shadow keeps from it, and an Arc
+    // Spire's pulse runs to the post it pairs with on any level)
     shapes.push(fire(reach(0)));
   } else {
     // its own level first, then those below (not for the Disc Thrower, which throws level or up),
@@ -98,16 +102,20 @@ export function reachOf(def, x, y, facing = 0, owner = ME, built = null) {
 /**
  * A sheet's mask (above): over the cells of the shape a gun of kind `def` (the party `gun`, on level
  * `level`, facing `facing`) fires at on level `l`, out to `r`, as the rules aim (radiusTarget's
- * rings, the Crossbow's arc, a cannon's line): { x0, y0, w, h, cells, level, key }.
+ * rings, the Crossbow's arc, a cannon's line): { x0, y0, w, h, cells, level, key }. Its key names
+ * the world, its terrain and the islet's shadow as well: a ring or dead ground drawn from it
+ * (ns-placement, ns-shadow) is drawn again when any of them changes.
  */
 function maskOf(def, gun, facing, level, l, r) {
   const v = G.view, w = G.world;
-  if (MASKS.rev !== v.terrainRevision || MASKS.islet !== w.isletShadow || MASKS.kept.size > MOST_KEPT) {
+  if (MASKS.world !== w || MASKS.rev !== v.terrainRevision || MASKS.islet !== w.isletShadow || MASKS.kept.size > MOST_KEPT) {
     MASKS.kept.clear();
+    MASKS.world = w;
     MASKS.rev = v.terrainRevision;
     MASKS.islet = w.isletShadow;
   }
-  const key = `${def.id}:${gun.x}:${gun.y}:${facing}:${gun.islet ? 1 : 0}:${l}:${r}`;
+  if (!WORLDS.has(w)) WORLDS.set(w, ++worlds);
+  const key = `${WORLDS.get(w)}:${v.terrainRevision}:${w.isletShadow}:${def.id}:${gun.x}:${gun.y}:${facing}:${gun.islet ? 1 : 0}:${l}:${r}`;
   const kept = MASKS.kept.get(key);
   if (kept) return kept;
   const cx = gun.x + (def.footX >> 1), cy = gun.y + (def.footY >> 1);
@@ -146,6 +154,12 @@ function maskOf(def, gun, facing, level, l, r) {
 /** The reach of a building in the world. */
 export function reachOfBuilding(b) {
   return reachOf(G.world.def(b.type), b.x, b.y, b.facing ?? 0, b.owner, b);
+}
+
+/** Whether a gun fires shells, which fire across levels takes to (sim/heights-fire.ts): a cannon's
+ * or an archer's; not the Vander Tower's bolts at flyers, nor an Arc Spire's pulse. */
+export function firesShells(def) {
+  return !!(def?.dps && def.range && (def.group === 'cannon' || def.group === 'archer'));
 }
 
 /** Whether a building fires on anything (guns, anti-air, air bases). */

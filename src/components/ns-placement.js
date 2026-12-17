@@ -16,7 +16,7 @@ import { NS, G, ME, defs, facingText, WORLD, wx, wz, origin, errorText, FURY_COL
 import { HEIGHTS, TIER, LEVEL_NAMES, groundAt, placeAt } from '../heights.js';
 import { snapPiece, openEnds } from '../snap.js';
 import { energyAt, sourceOf, energyTip } from '../energy.js';
-import { reachOf, reachOfBuilding, isGun } from '../reach.js';
+import { reachOf, reachOfBuilding, isGun, firesShells } from '../reach.js';
 import { seenAt, seenEntity } from '../fog.js';
 
 const { THREE } = AFRAME;
@@ -118,6 +118,14 @@ AFRAME.registerComponent('ns-placement', {
     this.root.add(this.underside);
     this.tip = document.getElementById('tip');
     this.showEnemyReach = false;
+    // a new battle's rings are its own
+    this.el.sceneEl.addEventListener('ns-new-game', () => this.dropShapes());
+  },
+
+  /** Every reach shape kept for reuse, let go. */
+  dropShapes() {
+    for (const g of this.shapes.values()) { this.root.remove(g); g.traverse((o) => o.geometry?.dispose()); }
+    this.shapes.clear();
   },
 
   toggleEnemyReach() {
@@ -312,7 +320,7 @@ AFRAME.registerComponent('ns-placement', {
       const islet = HEIGHTS.on && G.view.terrain[a.y * WORLD + a.x] === 0;
       if (HEIGHTS.on) {
         onLevel = NS.levelOf(G.world, site);
-        band = !!(def.dps && def.range);
+        band = firesShells(def);
         if (islet && !err) this.outlineUnder(a.x, a.y, def.footX, def.footY, onLevel * TIER);
       }
       power = energyAt(def, a.x, a.y);

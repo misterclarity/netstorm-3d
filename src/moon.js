@@ -5,6 +5,7 @@
  * gun's fire (sim/heights-fire.ts): why it cannot fire at a target, how often its shells stray.
  */
 import { NS, defs } from './state.js';
+import { firesShells } from './reach.js';
 
 /** The moon's phases as the house rules number them (NS.MOON_PHASES), as icons. */
 export const MOON_ICON = ['🌑', '🌓', '🌕', '🌗'];
@@ -66,10 +67,12 @@ function steepText(w, gun, target) {
 
 /** What a gun's hit on a target is multiplied by, as words: "×0.5 vs units · ×0.85 firing up"; a
  * unit in cover or riding a lift says where the hit goes instead, one a gun cannot fire at across
- * levels why not; fired down at the ground, how often a shell strays, and whether the next does. */
+ * levels why not; fired down at the ground, how often a shell strays, and whether the next does.
+ * Fire across levels only of a gun that fires shells: not of the Vander Tower or the Arc Spire. */
 export function hitText(w, gun, target) {
   const riding = (target.kind === 'transport' || target.kind === 'priest') && w.liftLevels(target) > 0;
-  const steep = steepText(w, gun, target);
+  const shells = firesShells(w.def(gun.type));
+  const steep = shells ? steepText(w, gun, target) : '';
   if (steep) return steep;
   const cover = NS.coverFor(w, gun, target);
   if (cover) {
@@ -80,15 +83,15 @@ export function hitText(w, gun, target) {
   const words = [];
   const what = target.kind === 'building' || riding ? 'buildings' : 'units';
   if (against !== 1) words.push(`×${against} vs ${what}`);
-  if (height !== 1) words.push(`×${+height.toFixed(2)} firing up`);
+  if (height !== 1 && shells) words.push(`×${+height.toFixed(2)} firing up`);
   if (fury !== 1) {
     const theme = w.def(gun.type).theme;
     words.push(`×${fury} ${theme === 'rain' ? `Rain under ${moonName(w)}` : 'Sun by day'}`);
   }
-  if (words.length > 1) words.push(`= ×${+(against * height * fury).toFixed(2)}`);
-  const points = NS.missPoints(w, gun, target);
+  if (words.length > 1) words.push(`= ×${+(against * (shells ? height : 1) * fury).toFixed(2)}`);
+  const points = shells ? NS.missPoints(w, gun, target) : 0;
   if (points) words.push(`every ${nth(strayEvery(points))} shot strays (next: ${NS.nextShotStrays(w, gun, target) ? 'strays' : 'lands'})`);
-  if (target.kind === 'building' && target.islet && w.tiered && w.heightOf(target) > w.heightOf(gun) + 0.01) words.push('one body with its islet: open from below');
+  if (shells && target.kind === 'building' && target.islet && w.tiered && w.heightOf(target) > w.heightOf(gun) + 0.01) words.push('one body with its islet: open from below');
   if (riding) {
     const [nx, ny] = target.path[0];
     const left = w.lifts.get(NS.liftKey(target.y * NS.W + target.x, ny * NS.W + nx)) ?? NS.LIFT_HP;
@@ -100,12 +103,17 @@ export function hitText(w, gun, target) {
 /**
  * What the levels of tiered islands make of a gun of a kind, for its card: "A level down: reach 25,
  * every 5th shell strays · two down: 29, every 3rd · fired up ×0.85 a level · never into a cliff's
- * shadow"; the Disc Thrower's own.
+ * shadow"; the Disc Thrower's own. With the gun standing in world `w`, its reach tonight, as the
+ * rules have it (gunReach) and its rings show it: "reach 15 (by day 25)".
  */
-export function levelsText(def) {
+export function levelsText(def, w = null, gun = null) {
   const up = `fired up ×${NS.CLIMB_HIT} a level`, shadow = "never into a cliff's shadow";
   if (def.id === 'sunarcher') return `Throws level or up, never down; up only at what has nothing under it, ${up} · ${shadow}`;
-  const [one, two] = [1, 2].map((down) => ({ reach: NS.reachDown(def.range, down), every: nth(strayEvery(NS.levelPair(down).points)) }));
+  const cut = w && gun ? NS.nightCut(w, gun) : 0;
+  const [one, two] = [1, 2].map((down) => {
+    const day = NS.reachDown(def.range, down), now = NS.reachDown(def.range * (1 - cut), down);
+    return { reach: now === day ? `${day}` : `${now} (by day ${day})`, every: nth(strayEvery(NS.levelPair(down).points)) };
+  });
   return `A level down: reach ${one.reach}, every ${one.every} shell strays · two down: ${two.reach}, every ${two.every} · ${up} · ${shadow}`;
 }
 

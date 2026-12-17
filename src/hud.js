@@ -17,6 +17,7 @@ import { HEIGHTS, LEVEL_NAMES } from './heights.js';
 import { loadSettings, saveSettings, NIGHT_REACH, ISLET_SHADOW } from './settings.js';
 import { SIGHT } from './fog.js';
 import { MOON_ICON, moonName, reachText, furyText, hitText, classText, cutFor, levelsText, nth } from './moon.js';
+import { firesShells } from './reach.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -408,8 +409,9 @@ export class Hud {
         const dark = G.world.isNight() && cutFor(G.world, d.theme) && !NS.nightCut(G.world, e) ? 'lit by an Energy ring: full reach tonight' : '';
         const words = [kind, now, dark].filter(Boolean).join(' · ');
         if (words) lines.push(words[0].toUpperCase() + words.slice(1));
-        // on tiered islands, fire across levels (not the Vander Tower's: it shoots at flyers only)
-        if (G.world.tiered && d.id !== 'thunderarcher') lines.push(levelsText(d));
+        // on tiered islands, fire across levels: of the guns that fire shells (not the Vander
+        // Tower's bolts at flyers, nor an Arc Spire's pulse), its reach tonight
+        if (G.world.tiered && firesShells(d)) lines.push(levelsText(d, G.world, e));
       }
       if (d.cls === 'Altar') {
         const captive = [...G.view.entities.values()].find((c) => c.kind === 'priest' && c.chainedAt === e.id);
@@ -959,8 +961,9 @@ export class Hud {
         climbs. No gun fires straight down: a cliff hides the ground within ${NS.SHADOW} cells of its foot
         (${NS.SHADOW * 2} two levels down) from the guns on it, and them from that ground, so neither fires at the other; while you
         hold a piece or a gun, violet stripes show it through the rock, and red stripes the dead ground of a gun you lay or
-        select. What stands on an island is shielded from below by its rock, but a unit laid off a bridge is one body with
-        its islet, so guns below can hit it, as they hit a walker on a bridge or riding a lift above them (the lift takes
+        select. Within a cliff’s shadow what stands on the island is shielded from below by its rock too (from farther
+        out, guns below fire up at it), but a unit laid off a bridge is one body with its islet, so guns below can hit
+        it from anywhere in their reach, as they hit a walker on a bridge or riding a lift above them (the lift takes
         it). The Sun Disc Thrower throws level or up, never down, and up only at what has nothing under it. Shots at
         flyers go as on one level. Two playtest settings (Settings) try out a Spell stopped by a cliff’s shadow and a
         shorter shadow under an islet.</p>

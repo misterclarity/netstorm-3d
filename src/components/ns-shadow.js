@@ -74,6 +74,8 @@ AFRAME.registerComponent('ns-shadow', {
     this.band = cellTexture();
     this.dead = cellTexture();
     this.showBand = false;
+    // a new battle's bands and dead ground are worked out anew
+    this.el.sceneEl.addEventListener('ns-new-game', () => { this.band.key = this.dead.key = null; });
     const geo = new THREE.PlaneGeometry(N, N).rotateX(-Math.PI / 2).translate(N / 2, 0, N / 2);
     this.planes = LEVELS.map((level, k) => {
       const uniforms = {

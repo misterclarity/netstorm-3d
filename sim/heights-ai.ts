@@ -11,9 +11,12 @@
  * placing, `reaches` in ai.ts), and how much of the fire of a side's guns tells across the levels
  * between them and the other side's Temple (its push and its siege).
  *
- * A cell in the sky is reckoned at the level of a bridge beside it, as an islet laid there would
- * be, or else at the level of the side's Temple, where its bridges begin: a piece is laid on the
- * level of what it joins.
+ * A cell in the sky is reckoned at the level a piece of the side's bridge laid there would take: a
+ * piece is laid on the level of what it joins (rules/bridges.ts), so the level of the side's own
+ * ground or bridge nearest it through the sky, on a side that joins, is carried out to it as its
+ * bridges would carry it. A gun laid there on an islet stands on the level of the bridge beside it
+ * (rules/building.ts). A walker at either end of a lift is reckoned as riding it, as those that cross
+ * there do: in no shadow, and open below.
  *
  * What is worked out here is kept for one move only: a move reads a copy of the world made for it
  * in the worker, but on the main thread it reads the live world, which goes on. On a level map
@@ -23,6 +26,7 @@ import { DIRS, FACINGS, H, Terrain, W, type Building, type Facing } from '../sta
 import type { UnitDef } from '../defs.js';
 import type { DeepReadonly, WorldView } from '../view.js';
 import { levelPair } from '../rules/combat.js';
+import { joins } from '../rules/bridges.js';
 import { bridgeLevel, levelOf, MISS_AT, openBelow, shadowed, type Party } from '../rules/heights-fire.js';
 
 const DISC_THROWER = 'sunarcher';
@@ -32,7 +36,7 @@ const SUN_CANNON = 'suncannon';
 const ARC_RATIO = 3;
 /** The most levels a shot crosses: the islands stand on three. */
 const MOST_LEVELS = 2;
-/** A cell whose level this move has not looked up yet. */
+/** A cell of the sky the side's bridges do not reach. */
 const UNKNOWN = 127;
 /** More than any footprint is wide: a site's footprint is kept in its key. */
 const FOOT = 16;
@@ -65,8 +69,8 @@ export interface Heights {
    * enemy's. */
   tells(gun: Gun, at?: Mark): number;
   /** Whether a unit of a kind laid at (x, y) in the sky would stand on an islet over enemy ground
-   * a level or two below it, in the islet's shadow: ground the enemy may fire up from at it, one
-   * body with its islet, and not be answered. */
+   * a level or two below it, in the islet's own shadow: ground the enemy may fire up from at it,
+   * one body with its islet, and not be answered. */
   exposed(def: Readonly<UnitDef>, x: number, y: number): boolean;
 }
 
@@ -100,12 +104,54 @@ export function heightsOf(world: WorldView, me: number): Heights {
     return LEVEL;
   }
 
-  const levels = new Int8Array(W * H).fill(UNKNOWN);
   const covers = new Map<number, Cover>();
   const temple = world.templeOf(me);
   const home = temple ? levelOf(world, temple) : 0;
   const foes = [...world.players.keys()].filter((id) => world.hostile(id, me))
     .map((id) => world.templeOf(id)).filter((t) => t !== undefined);
+
+  // The level of each cell of the sky, as a piece of the side's bridge laid there would take it (a
+  // piece is laid on the level of what it joins, rules/bridges.ts): carried out from each cell of
+  // the side's own ground and bridges into the sky beside it, on a side that joins, and on through
+  // the sky, the nearest first. The sky its bridges cannot reach is on its Temple's level. Worked
+  // out the first time a cell of the sky is asked for.
+  let skyLevel: Int8Array | null = null;
+
+  const skyLevels = (): Int8Array => {
+    const levels = new Int8Array(W * H).fill(UNKNOWN);
+    const queue = new Int32Array(W * H);
+    let tail = 0;
+
+    for (let i = 0; i < W * H; i++) {
+      if (world.terrain[i] === Terrain.Sky || world.owner[i] !== me) {
+        continue;
+      }
+
+      for (let d = 0; d < DIRS.length; d++) {
+        const x = (i % W) + DIRS[d]![0]!, y = ((i / W) | 0) + DIRS[d]![1]!, j = y * W + x;
+
+        if (x >= 0 && y >= 0 && x < W && y < H && world.terrain[j] === Terrain.Sky && levels[j] === UNKNOWN && joins(world, i, d)) {
+          levels[j] = world.level[i] ?? 0;
+          queue[tail++] = j;
+        }
+      }
+    }
+
+    for (let head = 0; head < tail; head++) {
+      const i = queue[head]!;
+
+      for (let d = 0; d < DIRS.length; d++) {
+        const x = (i % W) + DIRS[d]![0]!, y = ((i / W) | 0) + DIRS[d]![1]!, j = y * W + x;
+
+        if (x >= 0 && y >= 0 && x < W && y < H && world.terrain[j] === Terrain.Sky && levels[j] === UNKNOWN) {
+          levels[j] = levels[i]!;
+          queue[tail++] = j;
+        }
+      }
+    }
+
+    return levels;
+  };
 
   const levelAt = (x: number, y: number): number => {
     if (x < 0 || y < 0 || x >= W || y >= H) {
@@ -113,14 +159,27 @@ export function heightsOf(world: WorldView, me: number): Heights {
     }
 
     const i = y * W + x;
-    let level = levels[i]!;
 
-    if (level === UNKNOWN) {
-      level = world.terrain[i] === Terrain.Sky ? bridgeLevel(world, x, y, 1, 1) ?? home : world.level[i] ?? 0;
-      levels[i] = level;
+    if (world.terrain[i] !== Terrain.Sky) {
+      return world.level[i] ?? 0;
     }
 
-    return level;
+    skyLevel ??= skyLevels();
+    const level = skyLevel[i]!;
+    return level === UNKNOWN ? home : level;
+  };
+
+  // Whether a cell is an end of a lift: ground joined to ground on another level beside it.
+  const liftEnd = (x: number, y: number): boolean => {
+    for (let d = 0; d < DIRS.length; d++) {
+      const nx = x + DIRS[d]![0]!, ny = y + DIRS[d]![1]!;
+
+      if (world.joined(x, y, d) && world.level[ny * W + nx] !== world.level[y * W + x]) {
+        return true;
+      }
+    }
+
+    return false;
   };
 
   // How much of a gun's fire tells on what stands on a cell `d` cells out (along a cannon's line,
@@ -138,13 +197,16 @@ export function heightsOf(world: WorldView, me: number): Heights {
       return 1;
     }
 
+    // a walker at a lift's end rides it: in no shadow and open below, as rules/heights-fire.ts has
+    // a walker riding a lift
+    const riding = liftEnd(x, y);
     const at: Party = { kind: 'transport', x, y, level };
 
-    if (gun.type === DISC_THROWER && (down > 0 || !openBelow(world, at))) {
+    if (gun.type === DISC_THROWER && (down > 0 || (!riding && !openBelow(world, at)))) {
       return 0;
     }
 
-    return shadowed(world, gun, at) ? 0 : tellsDown(down);
+    return !riding && shadowed(world, gun, at) ? 0 : tellsDown(down);
   };
 
   const cover = (gun: Gun): Cover => {
@@ -222,7 +284,7 @@ export function heightsOf(world: WorldView, me: number): Heights {
       ? there
       : {
         kind: 'building', type: def.id, x, y, fx: def.footX, fy: def.footY,
-        ...(sky ? { level: bridgeLevel(world, x, y, def.footX, def.footY) ?? home } : {}),
+        ...(sky ? { level: bridgeLevel(world, x, y, def.footX, def.footY) ?? levelAt(x, y) } : {}),
       };
     const level = levelAt(mark.x, mark.y);
     const down = levelOf(world, gun) - level;
@@ -254,8 +316,12 @@ export function heightsOf(world: WorldView, me: number): Heights {
       return 1;
     }
 
-    const down = levelOf(world, gun) - levelAt(target.x, target.y);
-    return gun.type === DISC_THROWER && down > 0 ? 0 : tellsDown(down);
+    const level = levelAt(target.x, target.y);
+    const down = levelOf(world, gun) - level;
+    // the Disc Thrower never throws down, and up only at what has nothing under it: never at a
+    // Temple, which stands on its island
+    const open = (): boolean => openBelow(world, { kind: 'building', x: target.x, y: target.y, fx: target.fx ?? 1, fy: target.fy ?? 1, level });
+    return gun.type === DISC_THROWER && (down > 0 || (down < 0 && !open())) ? 0 : tellsDown(down);
   };
 
   const bare = new Map<number, boolean>();
@@ -273,7 +339,7 @@ export function heightsOf(world: WorldView, me: number): Heights {
       return known;
     }
 
-    const level = bridgeLevel(world, x, y, def.footX, def.footY) ?? home;
+    const level = bridgeLevel(world, x, y, def.footX, def.footY) ?? levelAt(x, y);
     const site: Party = { kind: 'building', type: def.id, x, y, fx: def.footX, fy: def.footY, level };
     const far = world.isletShadow * MOST_LEVELS;
     let open = false;
@@ -287,7 +353,9 @@ export function heightsOf(world: WorldView, me: number): Heights {
           continue;
         }
 
-        open = shadowed(world, site, { kind: 'transport', x: cx, y: cy, level: low });
+        // the islet's own shadow: other land between hides the one from the other both ways
+        const below: Party = { kind: 'transport', x: cx, y: cy, level: low };
+        open = shadowed(world, site, below) && !shadowed(world, below, site);
       }
     }
 

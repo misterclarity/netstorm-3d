@@ -5171,8 +5171,10 @@ export { missPoints, nextShotStrays, levelPair } from './rules/combat.js';`,
 // across the levels between them, the mark out of its shadow (`reaches`), and on an islet over
 // enemy ground in the islet's shadow, where the enemy fires up at it unanswered (one body with its
 // islet), only where no better place is, as under fire. And the guns of both sides weigh in its
-// push, and its own in its siege, by how much of their fire tells on the other side's Temple. On a
-// level map it reckons as before.
+// push, and its own in its siege, by how much of their fire tells on the other side's Temple. With
+// the playtest setting `spellShadow` on, it counts no one on a cliff's higher ground where it would
+// cast a Spell from the cliff's shadow, as the Spell does not reach them. On a level map it reckons
+// as before.
 CHANGES.push({
   file: 'ai/threat.ts',
   why: 'the computer fires across levels: its map of the enemy\'s fire',
@@ -5331,6 +5333,27 @@ import { heightsOf, type Heights } from './ai/heights.js';`,
   was: `      return sum + (reachesAny(def, b.x, b.y, templeMark) !== false ? groundDps(def) : 0);`,
   now: `      // (netstorm-3d) on tiered islands, what of it tells across the levels to the Temple
       return sum + (reachesAny(def, b.x, b.y, templeMark, move.heights) !== false ? groundDps(def) * move.heights.tells(b, temple) : 0);`,
+}, {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: a Spell from a cliff\'s shadow (a playtest setting)',
+  was: `import { prayable } from './rules/spells.js';`,
+  now: `import { prayable } from './rules/spells.js';
+import { shadowedAbove } from './rules/heights-fire.js';`,
+}, {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: a Spell from a cliff\'s shadow (a playtest setting)',
+  was: `    if (!('hp' in e) || e.id === t.id || e.hp <= 0 || e.invisible > 0 || !inReach(t, e, range)) {
+      continue;
+    }`,
+  now: `    if (!('hp' in e) || e.id === t.id || e.hp <= 0 || e.invisible > 0 || !inReach(t, e, range)) {
+      continue;
+    }
+
+    // (netstorm-3d) with \`spellShadow\` on, one cast from a cliff's shadow does not reach what stands
+    // on the cliff (rules/spells.ts)
+    if (world.spellShadow && shadowedAbove(world, t, e)) {
+      continue;
+    }`,
 }, {
   file: 'index.ts',
   why: 'the computer fires across levels: its reckoning, for the checks',
