@@ -48,6 +48,8 @@ async function open(viewport = { width: 1000, height: 640 }) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error' && m.text().includes('[netstorm-3d]')) errors.push(m.text()); });
+  // (what WebGL refuses to draw is left out of the picture, and only the console says so, call by call)
+  page.on('console', (m) => { if (/GL_INVALID/.test(m.text()) && !errors.some((e) => /GL_INVALID/.test(e))) errors.push(m.text()); });
   await page.route('**/*', (route) => {
     const u = route.request().url();
     if (u.includes('cdn.jsdelivr.net/npm/aframe@')) return route.fulfill({ path: AFRAME, contentType: 'application/javascript' });
@@ -85,6 +87,118 @@ const fastForward = (page, n) => page.evaluate((ticks) => {
  * rig knows: comparing its position between polls fails where no frame was drawn in between). */
 const cameraStill = (page) => page.waitForFunction(() => !document.getElementById('camera').components['orbit-rig'].moving(),
   null, { polling: 200, timeout: 30000 });
+
+/**
+ * The sun's shadow map comes from a cache (src/shadow-cache.js), and must be the one three.js would
+ * draw: the battle goes on for a few frames, `times` over, and each time the map is compared texel for
+ * texel with one drawn in full by three.js itself. `meddle` (a function of the page, of the cache and
+ * the time round) may change something first.
+ */
+async function shadowsTrue(page, where, { times = 4, frames = 4, meddle = null } = {}) {
+  const got = await page.evaluate(([rounds, steps, fn]) => {
+    const THREE = AFRAME.THREE, scene = document.querySelector('a-scene'), { renderer } = scene, gl = renderer.getContext(), sm = renderer.shadowMap;
+    const cache = scene.systems['ns-game'].shadows, sun = document.getElementById('sun').getObject3D('light'), change = fn && (0, eval)(`(${fn})`);
+    // a whole frame, in a picture of one pixel (the shadow map is drawn first, as large as ever)
+    const viewport = renderer.getViewport(new THREE.Vector4());
+    const frame = () => { sm.needsUpdate = true; renderer.setViewport(0, 0, 1, 1); renderer.render(scene.object3D, scene.camera); renderer.setViewport(viewport); };
+    const inFull = (target) => {
+      const { map } = sun.shadow, { render } = sm;
+      sun.shadow.map = target;
+      sm.render = cache.plain;
+      frame();
+      sm.render = render;
+      sun.shadow.map = map;
+    };
+    // the depths of the two maps side by side: a picture of what differs, TILE × TILE texels to a pixel
+    // (both copied first: a shadow map answers only whether something is nearer, not how near)
+    const TILE = 64, depths = (w, h, shadows = false) => {
+      const t = new THREE.WebGLRenderTarget(w, h, { format: THREE.RedFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+      t.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedShortType);
+      if (shadows) t.depthTexture.compareFunction = THREE.LessEqualCompare;
+      renderer.initRenderTarget(t);
+      return t;
+    };
+    const { state, properties } = renderer, copy = (from, to) => {
+      state.bindFramebuffer(gl.READ_FRAMEBUFFER, properties.get(from).__webglFramebuffer);
+      state.bindFramebuffer(gl.DRAW_FRAMEBUFFER, properties.get(to).__webglFramebuffer);
+      gl.blitFramebuffer(0, 0, from.width, from.height, 0, 0, from.width, from.height, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+      state.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      state.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+    };
+    const wide = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
+    const differ = new THREE.RawShaderMaterial({
+      glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, uniforms: { a: { value: null }, b: { value: null } },
+      vertexShader: 'in vec3 position; void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      fragmentShader: `precision highp float; precision highp sampler2D; uniform sampler2D a, b; out vec4 count;
+        void main() {
+          int wrong = 0, drawn = 0;
+          for (int i = 0; i < ${TILE * TILE}; i++) {
+            ivec2 p = ivec2(gl_FragCoord.xy) * ${TILE} + ivec2(i % ${TILE}, i / ${TILE});
+            if (any(greaterThanEqual(p, textureSize(a, 0)))) continue;
+            float x = texelFetch(a, p, 0).r, y = texelFetch(b, p, 0).r;
+            if (x != y) wrong++;
+            if (y < 1.0) drawn++;
+          }
+          count = vec4(wrong & 255, wrong >> 8, drawn & 255, drawn >> 8) / 255.0;
+        }`,
+    });
+    const plane = new THREE.Mesh(wide, differ), sheet = new THREE.Scene().add(plane), eye = new THREE.Camera();
+    plane.frustumCulled = false;
+    let mine = null, theirs = null, full = null, tally = null;
+    const compare = () => {
+      const { width: w, height: h } = cache.map;
+      if (mine?.width !== w || mine.height !== h) {
+        for (const t of [mine, theirs, full, tally]) t?.dispose();
+        mine = depths(w, h);
+        theirs = depths(w, h);
+        full = depths(w, h, true);
+        tally = new THREE.WebGLRenderTarget(Math.ceil(w / TILE), Math.ceil(h / TILE));
+      }
+      copy(cache.map, mine);
+      inFull(full);
+      copy(full, theirs);
+      differ.uniforms.a.value = mine.depthTexture;
+      differ.uniforms.b.value = theirs.depthTexture;
+      renderer.setRenderTarget(tally);
+      renderer.render(sheet, eye);
+      const px = new Uint8Array(tally.width * tally.height * 4);
+      renderer.readRenderTargetPixels(tally, 0, 0, tally.width, tally.height, px);
+      renderer.setRenderTarget(null);
+      let wrong = 0, drawn = 0;
+      for (let i = 0; i < px.length; i += 4) { wrong += px[i] + px[i + 1] * 256; drawn += px[i + 2] + px[i + 3] * 256; }
+      return { wrong, drawn: drawn / w / h };
+    };
+    const out = { wrong: [], drawn: 0, map: '', kept: 0, loose: 0 };
+    for (let n = 0; n < rounds; n++) {
+      change?.(cache, n);
+      for (let i = 0; i < steps; i++) { scene.tick(scene.time, 33); frame(); }
+      const is = compare();
+      if (is.wrong) out.wrong.push(`${is.wrong} texels the ${n + 1}. time`);
+      out.drawn = is.drawn;
+      out.kept = Math.max(out.kept, cache.stats.kept);
+      out.loose = cache.stats.loose;
+    }
+    for (const t of [mine, theirs, full, tally]) t.dispose();
+    differ.dispose();
+    wide.dispose();
+    out.map = `${cache.map.width}x${cache.map.height}`;
+    // the page's own frame again: the picture above was of one pixel
+    sm.needsUpdate = true;
+    return out;
+  }, [times, frames, meddle && meddle.toString()]);
+  if (got.wrong.length) throw new Error(`the shadow map from the cache is not the one drawn in full (${where}): ${JSON.stringify(got)}`);
+  // (a map with nothing on it would pass the comparison)
+  if (!(got.drawn > 0.02)) throw new Error(`hardly anything on the shadow map (${where}): ${JSON.stringify(got)}`);
+  return got;
+}
+
+/** The graphics card drops the page, as it may when its tab is put away, and takes it back: a few frames are drawn anew. */
+async function dropGraphics(page) {
+  await page.evaluate(() => { document.querySelector('a-scene').renderer.forceContextLoss(); });
+  await page.waitForTimeout(500);
+  await page.evaluate(() => { document.querySelector('a-scene').renderer.forceContextRestore(); });
+  await page.waitForFunction(() => { const { renderer } = document.querySelector('a-scene'); return !renderer.getContext().isContextLost() && renderer.info.render.frame > 2; }, null, { timeout: 30000 });
+}
 
 const SCENARIOS = {
   /** The opening: a Workshop (with the cursor resting on its new site), a Golem sent to a geyser,
@@ -1507,6 +1621,54 @@ SCENARIOS.skirmish = async () => {
 };
 
 /**
+ * Shadows, on the largest map there is: nine islands on three levels. In battle the shadow map, most
+ * of it kept in a cache, stays the one three.js would draw; and also when what the cache holds is
+ * hidden, moved, bent or taken away, and when the graphics card drops the page and takes it back.
+ */
+SCENARIOS.shadows = async () => {
+  const { page, errors } = await open({ width: 1000, height: 760 });
+  await page.selectOption('#skIslands', '9');
+  await page.selectOption('#skTiers', 'tiered');
+  await page.fill('#skSeed', '5');
+  await page.click('[data-start="skirmish"]');
+  await page.waitForFunction(() => document.querySelector('#modal h2')?.textContent === 'Skirmish', null, { timeout: 20000 });
+  await page.click('#modal button.main');
+  await page.waitForTimeout(800);
+  await fastForward(page, 1500);
+  const battle = await shadowsTrue(page, 'a battle on nine islands', { times: 6 });
+  if (battle.kept < 40) throw new Error(`hardly anything is kept in the cache: ${JSON.stringify(battle)}`);
+  // the bridges and the lifts are written again all the time: while they stand where they stood, they stay in the cache
+  await shadowsTrue(page, 'the bridges written again where they stand', { times: 3, frames: 16, meddle: (cache, n) => {
+    const { deck, liftPost, liftCar } = document.getElementById('terrain').components['ns-terrain'], { stats } = cache;
+    window.NS3D.G.paused = n < 2;
+    if (n === 0) { cache.forget(); return; }
+    if (![deck, liftPost, liftCar].every((o) => cache.found.find((c) => c.o === o)?.kept)) throw new Error(`the bridges and the lifts are not kept in the cache: ${JSON.stringify(stats)}`);
+    if (n === 1) { cache.before = stats.rebuilt; document.querySelector('a-scene').emit('ns-terrain'); }
+    if (n === 2 && stats.rebuilt !== cache.before) throw new Error(`the bridges have left the cache without moving: ${JSON.stringify(stats)}`);
+  } });
+  // what the cache holds meddled with, one after the other: each time the very next map must be right
+  await shadowsTrue(page, 'what was kept is meddled with', { times: 8, frames: 1, meddle: (cache, n) => {
+    // the plants, and one still part after another of what stands on the islands
+    const decor = document.getElementById('decor').object3D, onUnit = (o) => { while (o && !o.el) o = o.parent; return !!o?.el?.components['ns-unit']; };
+    const part = cache.found.find((c) => c.kept && c.o.parent && onUnit(c.o));
+    if (n < 4 && !part) throw new Error('no part of a unit is kept to meddle with');
+    if (n === 4 && !cache.found.some((c) => c.kept && c.o.parent?.parent === decor)) throw new Error('no plants are kept to meddle with');
+    if (n === 0) part.o.visible = false;
+    if (n === 1) part.o.scale.multiplyScalar(3);
+    if (n === 2) part.o.removeFromParent();
+    if (n === 3) { part.o.geometry = part.o.geometry.clone(); const p = part.o.geometry.attributes.position; for (let i = 0; i < p.count; i++) p.setY(i, p.getY(i) + 2); p.needsUpdate = true; }
+    if (n === 4) decor.position.x = 5;
+    if (n === 5) decor.position.x = 0;
+    if (n === 6) decor.visible = false;
+    if (n === 7) decor.visible = true;
+  } });
+  await dropGraphics(page);
+  await shadowsTrue(page, 'the graphics context lost and restored');
+  console.log(`  the shadow map ${battle.map}, ${battle.kept} casters kept and ${battle.loose} drawn each time, the same as drawn in full; so with what was kept hidden, moved, bent, taken away; and after a lost context`);
+  return errors;
+};
+
+/**
  * The fog of war (src/fog.js): a skirmish begins with only the home island and its shore explored;
  * the enemy's Temple is neither drawn, hovered, clicked nor on the minimap, the dark haze lies over
  * its island, and the trees there are not drawn; his Priest set down beside it explores it: the haze
@@ -1632,6 +1794,9 @@ SCENARIOS.tabletop = async () => {
     throw new Error('a click on the table did not build the Workshop');
   }
 
+  // the shadows on the table's small world
+  await shadowsTrue(page, 'on the table');
+
   // a headset with two controllers, as far as the game sees them
   const vr = await page.evaluate(() => {
     const scene = document.querySelector('a-scene'), xr = scene.systems['ns-xr'], T = AFRAME.THREE, { G, NS, origin } = window.NS3D;
@@ -1699,6 +1864,8 @@ SCENARIOS.tabletop = async () => {
   const bad = Object.entries({ ...vr, golem: golems > 0 }).filter(([k, v]) => v === false && k !== 'rig');
   if (vr.mode !== 'vr' || vr.rig) throw new Error(`not in VR: ${JSON.stringify(vr)}`);
   if (bad.length) throw new Error(`in VR, these failed: ${bad.map(([k]) => k).join(', ')} (${JSON.stringify(vr)})`);
+  // and on the table turned about and brought closer, again and again (the sun turns with it)
+  await shadowsTrue(page, 'the table turned', { times: 3, frames: 1, meddle: () => { const xr = document.querySelector('a-scene').systems['ns-xr']; xr.yaw += 0.3; xr.zoom *= 1.1; xr.layout(); } });
   // and out again: the screen's view back
   const back = await page.evaluate(() => {
     const scene = document.querySelector('a-scene'), xr = scene.systems['ns-xr'];
@@ -1863,6 +2030,9 @@ SCENARIOS.dungeon = async () => {
     return { below: G.world.below.has(p.id), inside: dungeon.inside, table: document.getElementById('table').object3D.visible, root: dungeon.root.visible, info: document.getElementById('fpInfo').textContent };
   });
   if (!down.below || !down.inside || down.table || !down.root) throw new Error(`not down in the dungeon: ${JSON.stringify(down)}`);
+  // the graphics card drops the page while he stands still (nothing is lit by his light until it has
+  // its shadows again: WebGL refuses to draw it, and open() counts that as an error)
+  await dropGraphics(page);
   // nothing of the cave in his way, nor through his eyes, in this dungeon and twelve more dug and
   // dressed for the purpose: no stone, crystal, root or column, from his shins to over his head,
   // reaches into the floor or the pits he can be over (more than a hair: ns-dungeon.js, CLEAR).
@@ -2251,6 +2421,7 @@ SCENARIOS.combahee = async () => {
   await fastForward(page, 40);
   await page.evaluate(() => { const [x, y] = window.NS3D.G.world.raid.bridge.cells[0]; document.getElementById('camera').components['orbit-rig'].focus(window.NS3D.wx(x), window.NS3D.wz(y), 14); });
   await page.waitForFunction(() => document.getElementById('raid').components['ns-raid'].flames.count > 0, null, { timeout: 30000 });
+  await shadowsTrue(page, 'the raid, the bridge on fire');
   await page.waitForTimeout(1500);
   await shot('combahee-fire');
   await fastForward(page, 200);
@@ -2357,6 +2528,7 @@ SCENARIOS.cities = async () => {
     .catch(() => { throw new Error('the lamps not lit at night'); });
   const night = await page.evaluate(() => [...document.querySelectorAll('#logList li')].some((li) => /Night falls over Concord/.test(li.textContent)));
   if (!night) throw new Error('the nightfall over Concord not told');
+  await shadowsTrue(page, 'Concord');
   // Altamar: three levels, the lifts drawn, and ridden up to the domed hall
   const altamar = await enter('altamar', 'Altamar', 6);
   const lifts = await page.evaluate(() => ({ tiered: window.NS3D.G.world.tiered, posts: document.getElementById('terrain').components['ns-terrain'].liftPost.count }));
@@ -2367,6 +2539,7 @@ SCENARIOS.cities = async () => {
   await page.waitForFunction(() => document.querySelectorAll('#goalList li.done').length >= 2, null, { timeout: 10000 }).catch(() => {});
   const up = await where();
   if (up.level !== 1 || up.y !== 99 || up.done < 2) throw new Error(`ridden up to the domed hall: ${JSON.stringify(up)}`);
+  await shadowsTrue(page, 'Altamar');
   console.log(`  Concord: ${concord.meshes} meshes, ${concord.folk} townsfolk; walked ${seen.at(-1).x - from.x} cells east through his eyes; the Sun market ticked; the lamps lit at night. Altamar: ${altamar.meshes} meshes, ${lifts.posts / 4} lifts, ridden up to the domed hall`);
   return errors;
 };
@@ -2492,6 +2665,7 @@ SCENARIOS.td = async () => {
   }, null, { timeout: 5000 })
     .catch(async () => { throw new Error(`the Temple Guard drawn: ${JSON.stringify(await page.evaluate(drawnGuard))}`); });
   const guard = await page.evaluate(drawnGuard);
+  await shadowsTrue(page, 'a wave on the road');
   // a press on the bar as it is drawn anew between press and release (his life changing) still
   // calls the act: the bar is patched, its buttons kept
   await page.evaluate(() => { window.NS3D.G.world.td.hero.cooldown.rally = 0; window.NS3D.game.hud.renderGoal(); });
@@ -2567,7 +2741,7 @@ SCENARIOS.td = async () => {
 const SECONDS = {
   tiers: 74, fog: 58, dungeon: 54, ritual: 53, cities: 53, combahee: 47, td: 35, night: 33, soak: 32,
   endgame: 26, airship: 25, group: 25, models: 24, dragon: 21, spells: 21, carrier: 20, gather: 19,
-  skirmish: 18, autocollect: 16, firstperson: 16, levels: 15, tabletop: 12, opening: 11, captive: 11,
+  skirmish: 18, shadows: 30, autocollect: 16, firstperson: 16, levels: 15, tabletop: 12, opening: 11, captive: 11,
   refuse: 10, gallery: 0,
 };
 

@@ -883,6 +883,9 @@ AFRAME.registerComponent('ns-dungeon', {
     G.below = on;
     document.body.classList.toggle('below', on);
     const scene = this.el.sceneEl;
+    // another light casts the shadows now: they are due at once, also in a frame that would draw none
+    // (his has no shadow map before its first, and what is lit by it cannot be drawn without)
+    if (scene.renderer) scene.renderer.shadowMap.needsUpdate = true;
     this.root.visible = on;
     for (const el of [document.getElementById('table'), document.querySelector('a-sky'), document.getElementById('clouds')]) if (el) el.object3D.visible = !on;
     const fog = scene.object3D.fog;

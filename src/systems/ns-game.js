@@ -16,6 +16,7 @@ import { spellName } from '../spells.js';
 import { MOON_ICON, moonName, reachText, furyText, hitText } from '../moon.js';
 import { reachOf } from '../reach.js';
 import { FOG, seenAt, seenArea, seenEntity } from '../fog.js';
+import { ShadowCache } from '../shadow-cache.js';
 import * as models from '../models.js';
 import * as RAID from '../raid-hud.js';
 import * as TD from '../td-hud.js';
@@ -52,14 +53,17 @@ AFRAME.registerSystem('ns-game', {
    * screen would draw twice as many for no gain), and 15 while nothing calls for more: the battle
    * paused or not started, or a dialog open, with the camera still. A headset gets every frame.
    * The sun's shadow map is drawn every other frame (it does not change with the camera, only with
-   * what moves on the islands), which halves the cost of the shadow pass; and not at all while
-   * nothing that casts a shadow moves (G.shadowsStill: below, where the Priest's light casts them
-   * all, while he stands).
+   * what moves on the islands), which halves the cost of the shadow pass, and then only what moves
+   * in it (src/shadow-cache.js); and not at all while nothing that casts a shadow moves
+   * (G.shadowsStill: below, where the Priest's light casts them all, while he stands).
    */
   pace() {
     const scene = this.el, renderer = scene.renderer, render = scene.render;
     let next = -Infinity, n = 0;
     renderer.shadowMap.autoUpdate = false;
+    this.shadows = new ShadowCache(renderer, () => document.getElementById('sun')?.getObject3D('light'));
+    // a lost graphics context takes the shadow maps with it: they are due as soon as it is back
+    renderer.domElement.addEventListener('webglcontextrestored', () => { this.shadowsNow = true; });
     renderer.setAnimationLoop((time, frame) => {
       if (!renderer.xr.isPresenting) {
         // each frame is due one interval after the last was due, so the rate holds on average
@@ -169,6 +173,7 @@ AFRAME.registerSystem('ns-game', {
     document.body.classList.toggle('td', !!G.td);
     TD.hide();
     this.shadowsNow = true;
+    this.shadows?.forget();
     this.frameView();
     this.hud.reset();
     if (menu) this.hud.menu();
