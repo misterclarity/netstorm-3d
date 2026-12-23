@@ -212,10 +212,12 @@ export function shadowed(ground: Ground, gun: Party, target: Party): boolean {
 }
 
 /** Whether `high` stands on a higher level than `low` in the shadow of land between them, as fire
- * from `low` finds it (for Spells cast from below: the playtest setting `spellShadow`). Whoever
- * casts stands still for it, ordered up a lift or not; one that casts in the air is in no shadow. */
+ * from `low` finds it (for Spells cast from below: the playtest setting `spellShadow`). A lift is no
+ * way round it for a caster who halts in its car: the cliff's guns hit the lift, which reaches up to
+ * the rim, he is below it until the car is up. An air ship casts only once it has landed, and is in
+ * the shadow then as a walker is (rules/spells.ts castSpell). */
 export function shadowedAbove(ground: Ground, low: Party, high: Party): boolean {
-  if (!ground.tiered || aloft(ground, low) || aloft(ground, high) || riding(ground, high)) {
+  if (!ground.tiered || aloft(ground, high) || riding(ground, high)) {
     return false;
   }
 

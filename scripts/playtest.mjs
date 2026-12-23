@@ -769,6 +769,59 @@ SCENARIOS.soak = async () => {
 };
 
 /**
+ * The computer in the page's own Worker: a skirmish at Hard on tiered islands, its home two levels
+ * below the player's, played for two minutes of game time; its bridge climbs to the level of the
+ * player's home (sim/heights-ai.ts), and the page has the lift there. The same battle once more, each
+ * move worked out on the page's own thread from the copy of the world a Worker gets, ends in the same
+ * world.
+ */
+SCENARIOS.opponent = async () => {
+  const { page, errors } = await open({ width: 640, height: 420 });
+  await page.selectOption('#skLevel', 'hard');
+  await page.selectOption('#skTiers', 'tiered');
+  await page.fill('#skSeed', '30');
+  await page.click('[data-start="skirmish"]');
+  await page.waitForFunction(() => document.querySelector('#modal h2')?.textContent === 'Skirmish', null, { timeout: 20000 });
+  const play = (onPage) => page.evaluate(async ([own, ticks]) => {
+    const { G, NS, game, stepWorld } = window.NS3D;
+    if (own) {
+      game.start();
+      G.worker.terminate();
+      const memory = NS.createAiMemory(G.options.seed + 2);
+      G.worker = {
+        terminate() {},
+        postMessage({ due, world, options }) {
+          for (const grid of ['terrain', 'owner', 'links', 'wear', 'occupant']) world[grid] = Array.from(world[grid]);
+          G.schedule.deliver(due, options.player, NS.aiMove(NS.World.fromSnapshot(structuredClone(world)).view(), options, memory, () => {}));
+        },
+      };
+    }
+    G.paused = true;
+    const { worker, schedule } = G, deliver = schedule.deliver.bind(schedule), climbs = [];
+    let moves = 0, orders = 0;
+    schedule.deliver = (due, player, commands) => {
+      moves++;
+      orders += commands.length;
+      for (const c of commands) if (c.t === 'dropPiece' && c.level !== undefined) climbs.push([c.x, c.y, c.level]);
+      deliver(due, player, commands);
+    };
+    // a tick waits for the move owed on it, which the Worker sends as a message
+    while (G.world.tick < ticks) if (!stepWorld()) await new Promise((done) => { setTimeout(done, 1); });
+    const homes = [1, 2].map((p) => { const t = G.world.templeOf(p); return G.world.level[t.y * 256 + t.x]; });
+    return { sum: G.world.hash(), moves, orders, climbs: climbs.map((at) => at.join()).join(' '), homes: homes.join(), kept: G.worker === worker, own: worker instanceof Worker };
+  }, [onPage, 1200]);
+  const away = await play(false);
+  await page.waitForFunction(() => window.NS3D.HEIGHTS.lifts.some((l) => l.high === 8), null, { polling: 200, timeout: 15000 })
+    .catch(() => { throw new Error(`no lift up to the level of the player's home: ${JSON.stringify(away)}`); });
+  const here = await play(true);
+  if (!away.own || !away.kept || here.own) throw new Error(`the moves did not come from the Worker, or the second time did: ${JSON.stringify({ away, here })}`);
+  if (away.homes !== '1,-1' || !away.climbs || away.moves < 38) throw new Error(`not the battle meant, or no piece of the computer's bridge asked for a level: ${JSON.stringify(away)}`);
+  if (away.sum !== here.sum || away.orders !== here.orders || away.climbs !== here.climbs) throw new Error(`the Worker's moves are not those the page works out itself: ${JSON.stringify({ away, here })}`);
+  console.log(`  ${away.moves} moves, ${away.orders} orders from the Worker, the same as the page's own; pieces asked for on the upper level: ${away.climbs}`);
+  return errors;
+};
+
+/**
  * A Priest who holds a crystal (sent for a walk while carrying one home) and is sent to a geyser:
  * he banks it at the Temple first and then collects, instead of the order being refused.
  */
@@ -2769,8 +2822,10 @@ SCENARIOS.td = async () => {
   const guard = await page.evaluate(drawnGuard);
   await shadowsTrue(page, 'a wave on the road');
   // a press on the bar as it is drawn anew between press and release (his life changing) still
-  // calls the act: the bar is patched, its buttons kept
-  await page.evaluate(() => { window.NS3D.G.world.td.hero.cooldown.rally = 0; window.NS3D.game.hud.renderGoal(); });
+  // calls the act: the bar is patched, its buttons kept. The battle stands still for it: as a wave's
+  // last walker comes, the bar's longer text takes a second line and its buttons shift, on a slow
+  // machine between the look at where one is and the press on it
+  await page.evaluate(() => { const { G, game } = window.NS3D; G.paused = true; G.world.td.hero.cooldown.rally = 0; game.hud.renderGoal(); });
   await page.waitForSelector('#tdBar [data-hero="rally"]:not([disabled])', { timeout: 5000 });
   const rallyAt = await page.evaluate(() => { const r = document.querySelector('#tdBar [data-hero="rally"]').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
   await page.mouse.move(rallyAt.x, rallyAt.y);
@@ -2782,6 +2837,7 @@ SCENARIOS.td = async () => {
     return bar.dataset.sig !== was;
   });
   await page.mouse.up();
+  await page.evaluate(() => { window.NS3D.G.paused = false; });
   await page.waitForFunction(() => window.NS3D.G.world.td.hero.cooldown.rally > 0, null, { timeout: 5000 })
     .catch(() => { throw new Error(`a press on the Rally lost as the bar was drawn anew (drawn anew: ${redrawn})`); });
   if (!redrawn) throw new Error('the bar was not drawn anew between the press and its release');
@@ -2842,7 +2898,7 @@ SCENARIOS.td = async () => {
  */
 const SECONDS = {
   tiers: 74, fog: 58, dungeon: 54, ritual: 53, cities: 53, combahee: 47, td: 35, night: 33, soak: 32,
-  endgame: 26, airship: 25, group: 25, models: 24, dragon: 21, spells: 21, carrier: 20, gather: 19,
+  endgame: 26, airship: 25, group: 25, models: 24, dragon: 21, spells: 21, carrier: 20, opponent: 20, gather: 19,
   skirmish: 18, shadows: 30, autocollect: 16, firstperson: 16, levels: 15, tabletop: 12, opening: 11, captive: 11,
   refuse: 10, gallery: 0,
 };

@@ -1,8 +1,8 @@
 /**
  * The computer opponent with and without the worker's cache (scripts/ai-memo.mjs): a skirmish of
- * some minutes at each level, and two at Hard on tiered islands (src/heights.js), where it reckons
- * fire across levels (sim/heights-ai.ts): one it plays from both sides, and a siege of an idle
- * player whose home stands two levels above its own. The computer's moves are worked out as the
+ * some minutes at Normal and one at Hard, and two at Hard on tiered islands (src/heights.js), where
+ * it reckons fire across levels (sim/heights-ai.ts): one it plays from both sides, and a siege of an
+ * idle player whose home stands two levels above its own. The computer's moves are worked out as the
  * worker does (on a copy of the world made for the move). Fails unless both play exactly the same
  * moves, unless the cache is really in the one bundle and not in the other, unless the siege lays
  * its bridge on the higher level and fires at the Temple, and if on a level map a piece asks for a
@@ -92,8 +92,9 @@ const file = (name) => resolve(`build/ai-check-${name}.mjs`);
 for (const [name, memo] of [['plain', null], ['kept', 'gated']]) await esbuild.build({ ...common, outfile: file(name), plugins: [messages, houseRules({ memo })] });
 
 /** What a function of a bundle gives, called in a thread of its own once a processor is free. A thread
- * has an engine of its own as the page has: the opponent keeps some of what it works out of a map
- * from one world to the next, which a page, one match at a time, never meets. */
+ * has an engine of its own, as the page's worker has for its one match: the opponent keeps some of
+ * what it works out of a map (the open sky) from one world to the next, and two games in one engine
+ * would share it. */
 const waiting = [];
 let free = availableParallelism();
 const next = () => {
@@ -131,7 +132,7 @@ for (const { level, setup: { tiered = false, siege = Infinity }, played } of gam
   // on tiered islands the homes stand on two levels of the three, so fire crosses levels from the start
   const same = a.digest === b.digest && a.entities === b.entities && (!tiered || (a.levels === 3 && a.homes[0] !== a.homes[1]));
   // a siege of a Temple above: its bridge asks for a level, and a gun fires at the Temple by the minute `siege`
-  const above = minutes < siege || (a.raised > 0 && a.struck !== null && a.homes[0] > a.homes[1]);
+  const above = minutes < siege || (a.raised > 0 && a.struck !== null && a.struck <= siege && a.homes[0] > a.homes[1]);
   const ok = same && above && (tiered || a.raised === 0);
   if (!ok) failed = true;
   console.log(`${ok ? '✓' : '✗'} ${level}${tiered ? `, tiered (homes on levels ${a.homes.join(' and ')})` : ''}, ${minutes} min, ${a.moves} moves: ${same ? 'the same moves' : 'DIFFERENT moves'}; `

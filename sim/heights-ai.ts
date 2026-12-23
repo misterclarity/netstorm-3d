@@ -14,9 +14,10 @@
  * A cell in the sky is reckoned at the level a piece of the side's bridge laid there would take: a
  * piece is laid on the level of what it joins (rules/bridges.ts), so the level of the side's own
  * ground or bridge nearest it through the sky, on a side that joins, is carried out to it as its
- * bridges would carry it. A gun laid there on an islet stands on the level of the bridge beside it
- * (rules/building.ts). A walker at either end of a lift is reckoned as riding it, as those that cross
- * there do: in no shadow, and open below.
+ * bridges would carry it (but for one toward an enemy above, which climbs, below: till a piece of it
+ * hangs there, only `rangeAt` reckons with that). A gun laid there on an islet stands on the level of
+ * the bridge beside it (rules/building.ts). A walker at either end of a lift is reckoned as riding it,
+ * as those that cross there do: in no shadow, and open below.
  *
  * Its bridge toward an enemy who stands higher climbs to his Temple's level where it leaves the lower
  * ground, by a lift there (`rise`): from below, a gun fires at the Temple only from beyond the shadow
@@ -71,6 +72,9 @@ export interface Heights {
    * its line (a cannon's; the Sun Cannon's four) or of the square of its reach (the Crossbow's arc
    * in it), out as far as it reaches two levels down. A gun's are worked out once a move. */
   cover(gun: Gun): Cover;
+  /** How far off a mark a place for guns of a reach is looked for: as far as they reach it from two
+   * levels above, each place to be weighed by `rangeAt`. */
+  farthest(range: number): number;
   /** The level to ask for a piece of the side's bridge toward an enemy: that of his Temple, or once
    * it has fallen of the ground his Priest stands on, where it is higher than what the piece joins;
    * else none, and the piece goes on the level of what it joins. */
@@ -112,6 +116,7 @@ const LEVEL: Heights = {
   on: false,
   levelAt: () => 0,
   cover: () => ({ cells: [], shares: [] }),
+  farthest: (range) => range,
   rise: () => undefined,
   rangeAt: (def) => def.range,
   sees: () => true,
@@ -131,8 +136,8 @@ export function heightsOf(world: WorldView, me: number): Heights {
   const foes = [...world.players.keys()].filter((id) => world.hostile(id, me))
     .map((id) => world.templeOf(id)).filter((t) => t !== undefined);
 
-  // The level of each cell of the sky, as a piece of the side's bridge laid there would take it (a
-  // piece is laid on the level of what it joins, rules/bridges.ts): carried out from each cell of
+  // The level of each cell of the sky, as a piece of the side's bridge laid there that asks for none
+  // would take it (that of what it joins, rules/bridges.ts): carried out from each cell of
   // the side's own ground and bridges into the sky beside it, on a side that joins, and on through
   // the sky, the nearest first. The sky its bridges cannot reach is on its Temple's level. Worked
   // out the first time a cell of the sky is asked for.
@@ -230,6 +235,8 @@ export function heightsOf(world: WorldView, me: number): Heights {
     return !riding && shadowed(world, gun, at) ? 0 : tellsDown(down);
   };
 
+  const farthest = (range: number): number => reachDown(range, MOST_LEVELS);
+
   const cover = (gun: Gun): Cover => {
     const known = covers.get(gun.id);
 
@@ -239,7 +246,7 @@ export function heightsOf(world: WorldView, me: number): Heights {
 
     const def = world.def(gun.type);
     const high = levelOf(world, gun);
-    const far = reachDown(def.range, MOST_LEVELS);
+    const far = farthest(def.range);
     const cells: number[] = [];
     const shares: number[] = [];
     const add = (x: number, y: number, d: number, line: boolean): void => {
@@ -400,5 +407,5 @@ export function heightsOf(world: WorldView, me: number): Heights {
     return open;
   };
 
-  return { on: true, levelAt, cover, rise, rangeAt, sees, tells, exposed };
+  return { on: true, levelAt, cover, farthest, rise, rangeAt, sees, tells, exposed };
 }

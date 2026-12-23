@@ -1317,11 +1317,12 @@ CHANGES.push({
 // Tiered islands (netstorm-3d's skirmish setting; src/heights.js draws them). The islands stand on
 // three levels, -1, 0 and 1, kept in the world's `level`: the client gives each island its level
 // as a match begins and sets `tiered`; the world gives each later islet its own. A bridge piece is
-// laid on the level the player asks for (`level` in dropPiece; the computer asks for none and gets
-// the level of what the piece joins). Where a walker steps between cells of different levels it
-// rides a lift: the step takes LIFT_SECONDS a level longer, at any walker's pace, and all the while
-// it hangs in the open and takes LIFT_EXPOSURE times the damage. On a level map every cell is on
-// level 0 and nothing changes.
+// laid on the level asked for (`level` in dropPiece), without one on the level of what it joins (the
+// computer asks only toward an enemy above, for his Temple's: ai/heights.ts `rise`). Where a walker
+// steps between cells of different levels it rides a lift: the step takes LIFT_SECONDS a level longer,
+// at any walker's pace, and all the while its car takes every hit on it (LIFT_HP, further down, in
+// place of the LIFT_EXPOSURE these first changes bring in). On a level map every cell is on level 0
+// and nothing changes.
 CHANGES.push({
   file: 'world.ts',
   why: 'tiered islands: each cell has a level',
@@ -5379,15 +5380,23 @@ import { heightsOf, type Heights } from './ai/heights.js';`,
 }, {
   file: 'ai.ts',
   why: 'the computer fires across levels: a siege from where a gun reaches the Temple',
+  was: `  const range = chosen.reduce((most, def) => Math.max(most, def.range), 0);`,
+  now: `  // (netstorm-3d) on tiered islands looked for as far out as a gun reaches down two levels
+  const range = heights.farthest(chosen.reduce((most, def) => Math.max(most, def.range), 0));`,
+}, {
+  file: 'ai.ts',
+  why: 'the computer fires across levels: a siege from where a gun reaches the Temple',
   was: `  const open = openSky(world);
   const x1 = temple.x + temple.fx - 1;`,
   now: `  // (netstorm-3d) on tiered islands a gun must have room over the point and fire at the Temple from
   // there across the levels between them, whether off a bridge already beside it or off the one that
-  // would come there; once none does, the bridge is headed for another point
+  // would come there, with a cell of its reach to spare as on a level map; once none does, the bridge
+  // is headed for another point
   const templeMark: Mark = { x: temple.x, y: temple.y, fx: temple.fx, fy: temple.fy };
   const sky = (cx: number, cy: number): boolean => world.inside(cx, cy) && world.terrain[world.at(cx, cy)] === Terrain.Sky;
   const fires = (x: number, y: number): boolean => !heights.on
-    || chosen.some((def) => slotAt(def, x, y, sky, (gun, ax, ay) => reaches(gun, ax, ay, templeMark, heights) !== false));
+    || chosen.some((def) => slotAt(def, x, y, sky, (gun, ax, ay) => reaches(gun, ax, ay, templeMark, heights) !== false
+      && nearRect({ x, y }, templeMark) < heights.rangeAt(gun, ax, ay, templeMark)));
   const open = openSky(world);
   const x1 = temple.x + temple.fx - 1;`,
 }, {
@@ -5407,15 +5416,9 @@ import { heightsOf, type Heights } from './ai/heights.js';`,
       best = { x, y, enemy: true, temple: true, exact: true };`,
 }, {
   file: 'ai.ts',
-  why: 'the computer fires across levels: a gun that sees nothing but what hides in its cliff\'s shadow is idle',
-  was: `    const busy = hostile.some((e) =>
-      Math.max(Math.abs(e.x - gun.x), Math.abs(e.y - gun.y)) <= reach
-    );`,
-  now: `    // (netstorm-3d) on tiered islands not one it cannot fire at where he stands: in its cliff's
-    // shadow, or below a Disc Thrower (ai/heights.ts)
-    const busy = hostile.some((e) =>
-      Math.max(Math.abs(e.x - gun.x), Math.abs(e.y - gun.y)) <= reach && move.heights.sees(gun, e)
-    );`,
+  why: 'the computer fires across levels: a gun that sees nothing but what hides in its cliff\'s shadow is one to spare for a carrier (not one sold as idle: it guards the rim, where he may come up)',
+  was: `      && !hostile.some((e) => Math.max(Math.abs(e.x - b.x), Math.abs(e.y - b.y)) <= reach);`,
+  now: `      && !hostile.some((e) => Math.max(Math.abs(e.x - b.x), Math.abs(e.y - b.y)) <= reach && move.heights.sees(b, e));`,
 }, {
   file: 'ai.ts',
   why: 'the computer fires across levels: a Spell from a cliff\'s shadow (a playtest setting)',

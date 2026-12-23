@@ -817,7 +817,7 @@ export class Hud {
     const s = G.setup, cap = (x) => x[0].toUpperCase() + x.slice(1);
     const enemy = [...G.world.players.values()].find((p) => p.id !== ME);
     this.modal(`<h2>Skirmish</h2>
-      <p class="text">You are ${cap(s.theme)}; ${escapeHtml(enemy?.name ?? 'the computer')} is ${cap(s.enemyTheme)} and plays at ${s.difficulty} level. ${s.islands} islands${s.tiers === 'tiered' ? ' on three levels: you lay bridges on the level shown by your bridge pieces (Q goes down, E up), and where a bridge meets another level a lift carries walkers up or down, slowly and exposed to fire' : ''}, map ${s.seed}.</p>
+      <p class="text">You are ${cap(s.theme)}; ${escapeHtml(enemy?.name ?? 'the computer')} is ${cap(s.enemyTheme)} and plays at ${s.difficulty} level. ${s.islands} islands${s.tiers === 'tiered' ? ' on three levels: you lay bridges on the level shown by your bridge pieces (Q goes down, E up), and where a bridge meets another level a lift carries walkers up or down, slowly, its car taking the hits on them until it bursts' : ''}, map ${s.seed}.</p>
       <ol><li>Win by capturing the enemy’s Priest and sacrificing him at your Altar; lose if he does it to you.</li>
       <li>You know the ${cap(s.theme)} units (${escapeHtml(this.furyUnits(s.theme))}) and the Sun’s first ones. Your Priest builds the Workshops that make them (a ${cap(s.theme)} Workshop for the ${cap(s.theme)} units), and an Altar.</li>
       <li>New geysers appear during the battle. Golems carry their Storm Power home.</li>

@@ -203,7 +203,8 @@ console.log(`energy: ${sites} sites agree with the rules, ${short} of them short
 // up rides a lift, LIFT_SECONDS longer than the same step on one level; the lift takes the hits on
 // it, the Golem none, and spent (LIFT_HP) it bursts: the bridge falls with the Golem in its car, and
 // a Priest in it is thrown onto the island, knocked out. A piece the player lays goes on the level
-// asked for; one laid without (as the computer lays them) on the level of what it joins.
+// asked for; one laid without (as the computer lays them, but toward an enemy above) on the level of
+// what it joins.
 {
   const lifted = (rise) => {
     const w = NS.createMatchWorld(defs, DATA.maps, DATA.missions, options, { known: [], altarLevel: 1 });
@@ -1016,22 +1017,25 @@ console.log(`energy: ${sites} sites agree with the rules, ${short} of them short
   if (!island.shadow || island.hurt !== 0) fail(`an island's shadow with an islet's of 5: ${JSON.stringify(island)}`);
 
   // the playtest settings: a Spell cast from the shadow, reaching what stands on the cliff or not;
-  // the caster stands still for it, ordered up a lift to the cliff or not
-  const spell = (on, heal = false, up = false) => {
+  // the caster stands still for it, ordered up a lift to the cliff (`up` 0) or part of the way up it
+  const spell = (on, heal = false, up = null, who = 'sunwalker') => {
     const w = tiers();
     w.spellShadow = on;
     cliff(w);
     const rim = raise(w, 'suncannon', 17, 18, NS.ME, 3), below = raise(w, 'suncannon', 24, 24, NS.ME, 1);
     if (heal) for (const b of [rim, below]) b.hp = b.hpMax / 2;
-    const caster = Object.assign(w.spawnTransport('sunwalker', heal ? NS.ME : 2, 20, 19), { spell: heal ? 'bombheal' : 'bomblightingwave', casting: 1, path: up ? [[19, 19]] : [] });
+    const caster = Object.assign(w.spawnTransport(who, heal ? NS.ME : 2, 20, 19), { spell: heal ? 'bombheal' : 'bomblightingwave', casting: 1, path: up === null ? [] : [[19, 19]] });
+    if (up) caster.move = up / NS.stepShare({ ...caster, move: 1 }, w);
     const hp = [rim.hp, below.hp];
     w.step([]);
-    return { cast: caster.casting === 0, rim: Math.abs(hp[0] - rim.hp), below: Math.abs(hp[1] - below.hp) };
+    return { cast: caster.casting === 0, high: w.heightOf(caster) / NS.LEVEL_CELLS, rim: Math.abs(hp[0] - rim.hp), below: Math.abs(hp[1] - below.hp) };
   };
-  const spellOff = spell(false), spellOn = spell(true), healOff = spell(false, true), healOn = spell(true, true), spellUp = spell(true, false, true);
+  const spellOff = spell(false), spellOn = spell(true), healOff = spell(false, true), healOn = spell(true, true), spellUp = spell(true, false, 0), spellRide = spell(true, false, 0.6), spellShip = spell(true, false, null, 'sunballoon');
   if (!spellOff.cast || !(spellOff.rim > 0) || !(spellOff.below > 0) || !healOff.cast || !(healOff.rim > 0) || !(healOff.below > 0)) fail(`a Spell from the shadow, the setting off: ${JSON.stringify({ spellOff, healOff })}`);
   if (!spellOn.cast || spellOn.rim !== 0 || !(spellOn.below > 0) || !healOn.cast || healOn.rim !== 0 || !(healOn.below > 0)) fail(`a Spell from the shadow, the setting on: ${JSON.stringify({ spellOn, healOn })}`);
-  if (!spellUp.cast || spellUp.rim !== 0 || !(spellUp.below > 0)) fail(`a Spell from the shadow of a caster ordered up a lift, the setting on: ${JSON.stringify(spellUp)}`);
+  if (!spellUp.cast || spellUp.high !== 0 || spellUp.rim !== 0 || !(spellUp.below > 0)) fail(`a Spell from the shadow of a caster ordered up a lift, the setting on: ${JSON.stringify(spellUp)}`);
+  if (!spellRide.cast || Math.abs(spellRide.high - 0.6) > 0.01 || spellRide.rim !== 0 || !(spellRide.below > 0)) fail(`a Spell of a caster on its way up a lift, still below the rim, the setting on: ${JSON.stringify(spellRide)}`);
+  if (!spellShip.cast || spellShip.rim !== 0 || !(spellShip.below > 0)) fail(`a Spell from the shadow of an air ship that has landed there, the setting on: ${JSON.stringify(spellShip)}`);
   // the computer counts no one on the cliff where it would cast from the shadow with the setting
   // on: a Golem of its holding a Devastation at the cliff's foot, two Generators of the enemy's on
   // the rim within its reach
@@ -1190,27 +1194,33 @@ console.log(`energy: ${sites} sites agree with the rules, ${short} of them short
   // the computer's bridge toward an enemy above climbs to his Temple's level where it leaves the
   // lower ground, and is headed for a point off which a gun it knows, an islet on that level, fires
   // at the Temple by the guns' own aim: on opening maps where, off a bridge on the level of its own
-  // home, none did; and headed for the point it would pick on a level map, it turns to such a one. On
-  // one level, or above the Temple, it asks for no level
+  // home, none did; and headed for the point it would pick on a level map, it turns to such a one. It
+  // keeps the point with a bridge of its own on the Temple's level beside it, and leaves it with one
+  // on its own lower level there, off which no gun fires. On one level, or above the Temple, it asks
+  // for no level, nor ever for its other pieces, laid toward geysers; above it, it also looks for the
+  // point as far out as its guns reach down, farther than on a level map. Once the Temple has fallen
+  // it climbs the same to the ground the enemy's Priest stands on
+  const openings = [];
   const opening = (seed, own, foe) => {
     const w = NS.createMatchWorld(defs, DATA.maps, DATA.missions, { ...NS.DEFAULT_OPTIONS, lang: 'en', mode: 'skirmish', opponent: 'ai', theme: 'wind', enemyTheme: 'rain', islands: 4, difficulty: 'hard', storm: 2000, seed, spells: 'none' }, { known: [], altarLevel: 1 });
     w.tiered = true;
-    // each home island on its level, the others in the middle; the sky about it
+    // each home island on its level, the others in the middle
     const isle = (p, level) => {
-      const t = w.templeOf(p), cells = [t.y * NS.W + t.x], seen = new Set(cells), sky = [];
+      const t = w.templeOf(p), cells = [t.y * NS.W + t.x], seen = new Set(cells);
       for (const i of cells) {
         w.level[i] = level;
         for (const [dx, dy] of NS.DIRS) {
           const j = i + dy * NS.W + dx;
           if (seen.has(j)) continue;
           seen.add(j);
-          (w.terrain[j] === 1 ? cells : sky).push(j);
+          if (w.terrain[j] === 1) cells.push(j);
         }
       }
-      return sky;
     };
-    const rim = isle(2, own);
+    isle(2, own);
     isle(NS.ME, foe);
+    // the opponent keeps its map of the open sky by the terrain's revision: each map here has its own
+    w.terrainRevision += 1000 * openings.length;
     // the point of the siege after a move, headed for another before it or for none
     const siege = (tiered, headed = null) => {
       const mind = Object.assign(NS.createAiMemory(seed + 2), { siege: headed });
@@ -1238,55 +1248,75 @@ console.log(`energy: ${sites} sites agree with the rules, ${short} of them short
       return false;
     });
     const high = Math.max(own, foe);
-    const got = { seed, own, foe, above: fires(point, high), below: fires(point, own), level: fires(level, high), turned: fires(turned, high), asked: 'no piece' };
-    // the first piece of its hand, once it has one, that can be laid off its island, and the level
-    // it would ask for
-    playFor(w, 5);
-    const heights = NS.heightsOf(w.view(), 2);
-    for (const i of rim) {
-      for (let rot = 0; rot < 4 && got.asked === 'no piece'; rot++) {
-        const piece = { player: 2, hand: 0, x: i % NS.W, y: (i / NS.W) | 0, rot };
-        if (w.canDropPiece(piece) === null) got.asked = heights.rise(piece, { ...point, level: foe }) ?? 'none';
-      }
-    }
+    const reach = Math.max(...[...w.players.get(2).tech].map((id) => w.def(id)).filter((def) => def?.dps > 0 && def.group === 'cannon').map((def) => def.range));
+    const off = point && Math.max(target.x - point.x, point.x - target.x - target.fx + 1, target.y - point.y, point.y - target.y - target.fy + 1);
+    // whether it keeps the point with a cell of its own bridge beside it on a level
+    const keeps = (height) => {
+      if (point === null) return false;
+      const i = NS.DIRS.map(([dx, dy]) => (point.y + dy) * NS.W + point.x + dx).find((j) => w.terrain[j] === 0);
+      const cell = (terrain, owner, at) => { w.terrain[i] = terrain; w.owner[i] = owner; w.level[i] = at; w.invalidateTerrain(); };
+      cell(2, 2, height);
+      const then = siege(true, { ...point });
+      cell(0, 0, 0);
+      return then?.x === point.x && then.y === point.y;
+    };
+    const got = { seed, own, foe, above: fires(point, high), below: fires(point, own), level: fires(level, high), turned: fires(turned, high), farther: off >= reach, keeps: [keeps(high), keeps(own)] };
+    // the levels its own move asks for, once its pieces can be laid and with the Storm Power to push:
+    // the first piece goes toward the enemy, the others toward geysers
+    playFor(w, 13);
+    w.players.get(2).storm = 1e4;
+    const asks = () => NS.aiMove(w.view(), { player: 2, difficulty: 'hard' }, NS.createAiMemory(seed + 2), () => {})
+      .filter((c) => c.t === 'dropPiece').map((c) => c.level ?? 'none').join();
+    got.asked = asks();
+    w.entities.delete(target.id);
+    got.fallen = asks();
     return got;
   };
-  const openings = [];
   for (const seed of [1, 2, 10]) for (const [own, foe] of [[0, 1], [-1, 0], [-1, 1], [0, 0], [1, 0]]) openings.push(opening(seed, own, foe));
-  if (openings.some((o) => !o.above || !o.turned || o.asked !== (o.foe > o.own ? o.foe : 'none')) || !openings.some((o) => o.foe > o.own && !o.below) || openings.every((o) => o.level)) fail(`the computer's siege of a Temple across levels: ${JSON.stringify(openings)}`);
+  if (!openings.some((o) => !o.below && o.keeps[0]) || openings.some((o) => !o.below && o.keeps[1])) fail(`the point the computer's siege keeps: ${JSON.stringify(openings)}`);
+  const climbs = (o, asked) => new RegExp(`^${o.foe > o.own ? o.foe : 'none'}(,none)+$`).test(asked);
+  if (openings.some((o) => !o.above || !o.turned || !climbs(o, o.asked) || !climbs(o, o.fallen)) || !openings.some((o) => o.foe > o.own && !o.below) || openings.every((o) => o.level)
+    || openings.some((o) => o.farther && o.foe >= o.own) || !openings.some((o) => o.farther)) fail(`the computer's siege of a Temple across levels: ${JSON.stringify(openings)}`);
 
-  // guns of the computer's with nothing about them but what hides in their cliff's shadow are
-  // salvaged as those with nothing to shoot at, down to the few it keeps; not with the same
-  // building out of the shadow, nor on one level, nor Disc Throwers, which never throw down, with a
-  // Balloon there
-  const idle = (type, x, top = 1, gun = 'windarcher') => {
+  // guns of the computer's with nothing about them but what hides in their cliff's shadow guard the
+  // rim: none is salvaged as idle. But to a side with no carrier and no Storm Power for one, one of
+  // them is to spare for the fare: with a building or a Golem in the shadow, or at the cliff's foot
+  // with a building above that it hides; not with either out of the shadow, nor with the building
+  // above out of it (the guns at `at`, x = 30, off the foot), nor on one level, tiered or not, nor a
+  // Disc Thrower, which never throws down, with a Balloon there
+  const sold = (poor, type = 'windbattery', x = 21, top = 1, gun = 'windarcher', at = 15, tiered = true) => {
     const w = tiers();
+    w.tiered = tiered;
     // the mission's own guns are out of the way
     w.step(w.buildingsOf(2).filter((b) => w.def(b.type).dps > 0).map((b) => ({ t: 'salvage', player: 2, target: b.id })));
     cliff(w, top, 0, 2);
-    const guns = [12, 16, 20, 24].map((y) => raise(w, gun, 15, y, 2).id);
+    const guns = [12, 16, 20, 24].map((y) => raise(w, gun, at, y, 2).id);
     const mind = NS.createAiMemory(3);
-    let sold = 0;
+    let n = 0;
     // one move, of which only what it sells is done (with the Storm Power for all it wants, it
     // sells no gun for want of any)
     const move = () => {
-      w.players.get(2).storm = 1e5;
+      w.players.get(2).storm = poor ? 10 : 1e5;
       const orders = NS.aiMove(w.view(), { player: 2, difficulty: 'hard' }, mind, () => {}).filter((c) => c.t === 'salvage');
-      sold += orders.filter((c) => guns.includes(c.target)).length;
+      n += orders.filter((c) => guns.includes(c.target)).length;
       w.step(orders);
     };
-    hardy(NS.flies(w.def(type)) ? w.spawnTransport(type, NS.ME, x, 18) : raise(w, type, x, 18));
+    hardy(NS.flies(w.def(type)) || w.def(type).group === 'walker' ? w.spawnTransport(type, NS.ME, x, 18) : raise(w, type, x, 18));
+    if (poor) for (const t of [...w.entities.values()].filter((e) => e.kind === 'transport' && e.owner === 2)) w.entities.delete(t.id);
     move();
+    if (poor) return n;
     // a minute and a half later, by its own note of since when each has had nothing to shoot at
     for (const [id, since] of mind.idle) mind.idle.set(id, since - 95 * NS.TPS);
     for (let i = 0; i < 4; i++) move();
-    return sold;
+    return n;
   };
-  const idled = [idle('windbattery', 21), idle('windbattery', 29), idle('windbattery', 21, 0), idle('sunballoon', 21, 1, 'sunarcher')];
-  if (!(idled[0] > 0) || idled.slice(1).some((n) => n !== 0)) fail(`the computer's guns that see nothing but what hides below their cliff: ${idled}`);
+  const fare = [sold(true), sold(true, 'sunwalker'), sold(true, 'windbattery', 17, 1, 'windarcher', 21),
+    sold(true, 'windbattery', 29), sold(true, 'sunwalker', 29), sold(true, 'windbattery', 17, 1, 'windarcher', 30), sold(true, 'windbattery', 21, 0),
+    sold(true, 'windbattery', 21, 0, 'windarcher', 15, false), sold(true, 'sunballoon', 21, 1, 'sunarcher')], idle = sold(false);
+  if (fare.join() !== '1,1,1,0,0,0,0,0,0' || idle !== 0) fail(`the computer's guns that see nothing but what hides below their cliff: sold for a carrier's fare ${fare}, as idle ${idle}`);
 
   console.log(`fire across levels: on one level as on a level map (a fight of ${flat.fired} shots); the shadow's edge at 8 cells for a Sun Cannon and a Crossbow, a ledge's 8 past the rim's, on a diagonal as the crow flies, a building in it fired over; a Disc Thrower under an island gun ${onIsland.hurt}, under an islet gun ${onIslet.hurt} unanswered, past an islet ${pastIslet}; shells one level down ${crossbow.marks}, two down ${ice.marks}, the count kept at a new target; a stray shell on a friend, a friend's Generator, an enemy paid for; a stray Ice Cannon shell with no shrapnel; a Golem stepping into the shadow spared; a lift's rider hit from the cliff (the lift ${NS.LIFT_HP} to ${lifted}); a Golem on a bridge overhead ${onBridge.hurt}, on an island overhead nothing; an islet's shadow of 8, 6, 5; a Spell from the shadow ${spellOff.rim} on the cliff, a Heal ${healOff.rim}, with the setting nothing, nor does the computer cast it, ordered up a lift or not; a stray shell in flight in the computer's copy`);
-  console.log(`the computer's fire across levels: its map of the enemy's fire and its guns' reach agree with the guns' aim on ${reckoned.cells} cells, ${reckoned.reach} of them in reach (${reckoned.told} across levels, weighed by what tells there; ${reckoned.lifts} at a lift's end out of a shadow); the sky on the level of its nearest bridge; a Disc Thrower below the enemy's Temple tells nothing on it; an islet behind its own island not taken as fired on; its bridge toward a Temple above on the Temple's level, headed for where a gun fires at it on ${openings.length} openings (on ${openings.filter((o) => !o.below).length} none would off its home's level); a gun with nothing but what hides below its cliff salvaged`);
+  console.log(`the computer's fire across levels: its map of the enemy's fire and its guns' reach agree with the guns' aim on ${reckoned.cells} cells, ${reckoned.reach} of them in reach (${reckoned.told} across levels, weighed by what tells there; ${reckoned.lifts} at a lift's end out of a shadow); the sky on the level of its nearest bridge; a Disc Thrower below the enemy's Temple tells nothing on it; an islet behind its own island not taken as fired on; its bridge toward a Temple above on the Temple's level, headed for where a gun fires at it on ${openings.length} openings (on ${openings.filter((o) => !o.below).length} none would off its home's level); a gun with nothing but what hides below its cliff sold for a carrier's fare, else kept`);
 }
 
 // Dungeons (scripts/house-rules.mjs): one is dug under a skirmish's starting island, the same from
