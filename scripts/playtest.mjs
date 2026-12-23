@@ -1261,6 +1261,12 @@ SCENARIOS.tiers = async () => {
   if (!start.on || !start.tiered || start.levels.join() !== '-1,0,1' || start.homes.some((l) => l !== 0) || start.active !== 0 || !/level/.test(start.badge)) throw new Error(`not the levels asked for: ${JSON.stringify(start)}`);
   const taken = await page.evaluate(() => { const w = window.NS3D.G.world; return { spell: w.spellShadow, islet: w.isletShadow, nights: w.nights, share: w.nightShare }; });
   if (taken.spell !== true || taken.islet !== 6 || !taken.nights || taken.share !== 0.25) throw new Error(`the game did not take the playtest settings, or lost the others: ${JSON.stringify(taken)}`);
+  /** Give the page some time, and then two frames: what shows is worked out as a frame is drawn, and
+   * on a busy machine one can take longer than that time. */
+  const framed = async (ms) => {
+    await page.waitForTimeout(ms);
+    await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+  };
   /** Point at a battlefield point (x, h, z in world cells and height) on the screen; where it is. */
   const pointAt = async (x, h, y) => {
     const at = await page.evaluate(([px, ph, py]) => {
@@ -1269,7 +1275,7 @@ SCENARIOS.tiers = async () => {
       return { x: r.left + (v.x + 1) / 2 * r.width, y: r.top + (1 - v.y) / 2 * r.height };
     }, [x, h, y]);
     await page.mouse.move(at.x, at.y);
-    await page.waitForTimeout(300);
+    await framed(300);
     return at;
   };
   const look = async (x, y, h) => {
@@ -1281,7 +1287,7 @@ SCENARIOS.tiers = async () => {
       rig.tick(performance.now(), 16);
       rig.el.object3D.updateMatrixWorld(true);
     }, [x, y, h]);
-    await page.waitForTimeout(1500);
+    await framed(1500);
   };
   // a bridge piece laid on the level above, as a player lays it: piece 1, E, the pointer near the
   // island's rim, where the piece snaps on, a click
@@ -1294,11 +1300,11 @@ SCENARIOS.tiers = async () => {
     return { shown: c.planes.map((m) => m.visible), band: [...c.band.counts], dead: [...c.dead.counts], through: c.planes.every((m) => !m.material.depthTest) };
   });
   await page.evaluate(() => { const { G } = window.NS3D, t = G.world.templeOf(1); G.hover = { x: t.x, y: t.y }; });
-  await page.waitForTimeout(400);
+  await framed(400);
   const held = await band();
   if (!held.shown[1] || !(held.band[1] > 0) || !held.through) throw new Error(`no cliff's shadow shown on the middle level with a piece in hand: ${JSON.stringify(held)}`);
   await page.keyboard.press('e');
-  await page.waitForTimeout(300);
+  await framed(300);
   const rim = await page.evaluate(() => {
     const { G, openEnds, HEIGHTS } = window.NS3D, t = G.world.templeOf(1);
     // a stretch of rim that faces open sky, three cells of it out from the ground
@@ -1410,7 +1416,7 @@ SCENARIOS.tiers = async () => {
     return { x0, y0, gun: gun.id, golem: golem.id };
   });
   if (!cliff) throw new Error('no stretch of empty sky to lay a cliff in');
-  await page.waitForTimeout(600);
+  await framed(600);
   const sheet = await page.evaluate(({ gun }) => {
     const { G, reachOf } = window.NS3D, b = G.world.entities.get(gun), below = reachOf(G.world.def(b.type), b.x, b.y, b.facing, b.owner, b).find((s) => s.level === 0);
     return { cells: below ? [...below.mask.cells.slice(0, 10)].join('') : null };
@@ -1464,7 +1470,7 @@ SCENARIOS.tiers = async () => {
     await page.waitForTimeout(150);
   }
   await page.evaluate(() => { window.NS3D.G.paused = true; });
-  await page.waitForTimeout(1500);
+  await framed(1500);
   // everything stands on its ground: buildings exactly, carriers on the ground under them (or on a lift)
   const stand = await page.evaluate(() => {
     const { G, HEIGHTS, groundAt } = window.NS3D, units = document.querySelector('[ns-units]').components['ns-units'];
@@ -2504,7 +2510,10 @@ SCENARIOS.combahee = async () => {
   await page.evaluate(({ swallow }) => { window.NS3D.G.selected = swallow; }, ships);
   await page.waitForSelector('#sel button[data-sel="horn"]:not([disabled])', { timeout: 20000 });
   await page.click('#sel button[data-sel="horn"]');
-  await page.waitForFunction(() => window.NS3D.G.world.raid.families.length > 0, null, { timeout: 20000 });
+  // (the first estate called watches the ship for eight seconds of the game before anyone sets out,
+  // and on a busy machine the game runs far behind the clock)
+  await fastForward(page, 90);
+  if (!(await page.evaluate(() => window.NS3D.G.world.raid.families.length))) throw new Error('no family set out at the horn');
   await fastForward(page, 60);
   await page.waitForFunction(() => document.getElementById('raid').components['ns-raid'].bodies.count > 0, null, { timeout: 30000 });
   // the first estate watched the strange ship warily at first; the volunteers went up, and the warden ran
