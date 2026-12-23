@@ -18,15 +18,19 @@
  * (rules/building.ts). A walker at either end of a lift is reckoned as riding it, as those that cross
  * there do: in no shadow, and open below.
  *
+ * Its bridge toward an enemy who stands higher climbs to his Temple's level where it leaves the lower
+ * ground, by a lift there (`rise`): from below, a gun fires at the Temple only from beyond the shadow
+ * of its cliff, 8 cells a level, which leaves most guns nowhere to stand.
+ *
  * What is worked out here is kept for one move only: a move reads a copy of the world made for it
  * in the worker, but on the main thread it reads the live world, which goes on. On a level map
  * nothing here changes what netstorm-web's opponent reckons.
  */
-import { DIRS, FACINGS, H, Terrain, W, type Building, type Facing } from '../state.js';
-import type { UnitDef } from '../defs.js';
+import { DIRS, FACINGS, H, Terrain, W, type Building, type Entity, type Facing } from '../state.js';
+import { flies, type UnitDef } from '../defs.js';
 import type { DeepReadonly, WorldView } from '../view.js';
 import { levelPair } from '../rules/combat.js';
-import { joins } from '../rules/bridges.js';
+import { joins, pieceLevel, pieceSite } from '../rules/bridges.js';
 import { bridgeLevel, levelOf, MISS_AT, openBelow, shadowed, type Party } from '../rules/heights-fire.js';
 
 const DISC_THROWER = 'sunarcher';
@@ -47,6 +51,13 @@ type Gun = DeepReadonly<Building>;
  * and footprint. */
 type Mark = { readonly x: number; readonly y: number; readonly fx?: number; readonly fy?: number; };
 
+/** A piece of the hand laid somewhere, as the order to lay it has it. */
+type Piece = Parameters<typeof pieceSite>[1];
+
+/** What the side's bridge goes for (ai.ts Target): a cell, with the level of the Temple it is about
+ * where it is not the cell's own. */
+type Aim = { readonly x: number; readonly y: number; readonly level?: number; };
+
 /** The cells a hostile gun fires on, and how much of its fire tells on each, 0 to 1. */
 export type Cover = { readonly cells: readonly number[]; readonly shares: readonly number[]; };
 
@@ -60,10 +71,18 @@ export interface Heights {
    * its line (a cannon's; the Sun Cannon's four) or of the square of its reach (the Crossbow's arc
    * in it), out as far as it reaches two levels down. A gun's are worked out once a move. */
   cover(gun: Gun): Cover;
+  /** The level to ask for a piece of the side's bridge toward an enemy: that of his Temple, or once
+   * it has fallen of the ground his Priest stands on, where it is higher than what the piece joins;
+   * else none, and the piece goes on the level of what it joins. */
+  rise(piece: Piece, toward: Aim): number | undefined;
   /** How far a gun of a kind laid at (x, y), or standing there, reaches a mark across the levels
    * between them: -1 if it cannot fire at it at all, the mark being in a cliff's shadow, or below a
-   * Disc Thrower, or above one with ground under it. */
+   * Disc Thrower, or above one with ground under it. In the sky, with no bridge beside it yet, it is
+   * reckoned at the level the side's bridge toward the mark would have there (`rise`). */
   rangeAt(def: Readonly<UnitDef>, x: number, y: number, mark: Mark): number;
+  /** Whether a gun of the side could fire at an enemy where he stands, as far as the levels between
+   * them go: not in a cliff's shadow, nor what a Disc Thrower cannot throw at. */
+  sees(gun: Gun, e: DeepReadonly<Entity>): boolean;
   /** How much of a gun's fire tells on a mark across the levels between them, or, with none, on
    * the other side's Temple: the enemy's nearest for a gun of the side, the side's own for the
    * enemy's. */
@@ -93,7 +112,9 @@ const LEVEL: Heights = {
   on: false,
   levelAt: () => 0,
   cover: () => ({ cells: [], shares: [] }),
+  rise: () => undefined,
   rangeAt: (def) => def.range,
+  sees: () => true,
   tells: () => 1,
   exposed: () => false,
 };
@@ -272,21 +293,28 @@ export function heightsOf(world: WorldView, me: number): Heights {
     return got;
   };
 
+  const rise = (piece: Piece, toward: Aim): number | undefined => {
+    const site = pieceSite(world, piece);
+    const high = toward.level ?? levelAt(toward.x, toward.y);
+    return !('error' in site) && high > pieceLevel(world, {}, site.cells, site.links) ? high : undefined;
+  };
+
   const rangeAt = (def: Readonly<UnitDef>, x: number, y: number, mark: Mark): number => {
     if (x < 0 || y < 0 || x >= W || y >= H) {
       return def.range;
     }
 
-    // the gun standing there, or one to be laid: in the sky on the level of the bridge beside it
+    // the gun standing there, or one to be laid: in the sky on the level of the bridge beside it, or
+    // of the one that would come there toward the mark
+    const level = levelAt(mark.x, mark.y);
     const there = world.entities.get(world.occupant[y * W + x] ?? 0);
     const sky = world.terrain[y * W + x] === Terrain.Sky;
     const gun: Party = there?.kind === 'building' && there.x === x && there.y === y && there.type === def.id
       ? there
       : {
         kind: 'building', type: def.id, x, y, fx: def.footX, fy: def.footY,
-        ...(sky ? { level: bridgeLevel(world, x, y, def.footX, def.footY) ?? levelAt(x, y) } : {}),
+        ...(sky ? { level: bridgeLevel(world, x, y, def.footX, def.footY) ?? Math.max(level, levelAt(x, y)) } : {}),
       };
-    const level = levelAt(mark.x, mark.y);
     const down = levelOf(world, gun) - level;
 
     if (down === 0) {
@@ -302,6 +330,15 @@ export function heightsOf(world: WorldView, me: number): Heights {
     }
 
     return shadowed(world, gun, at) ? -1 : reachDown(def.range, down);
+  };
+
+  const sees = (gun: Gun, e: DeepReadonly<Entity>): boolean => {
+    if (e.kind === 'flyer' || (e.kind === 'transport' && flies(world.def(e.type)))) {
+      return true;
+    }
+
+    const down = levelOf(world, gun) - levelOf(world, e);
+    return gun.type === DISC_THROWER && (down > 0 || (down < 0 && !openBelow(world, e))) ? false : !shadowed(world, gun, e);
   };
 
   const tells = (gun: Gun, at?: Mark): number => {
@@ -363,5 +400,5 @@ export function heightsOf(world: WorldView, me: number): Heights {
     return open;
   };
 
-  return { on: true, levelAt, cover, rangeAt, tells, exposed };
+  return { on: true, levelAt, cover, rise, rangeAt, sees, tells, exposed };
 }

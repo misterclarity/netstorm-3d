@@ -212,9 +212,10 @@ export function shadowed(ground: Ground, gun: Party, target: Party): boolean {
 }
 
 /** Whether `high` stands on a higher level than `low` in the shadow of land between them, as fire
- * from `low` finds it (for Spells cast from below: the playtest setting `spellShadow`). */
+ * from `low` finds it (for Spells cast from below: the playtest setting `spellShadow`). Whoever
+ * casts stands still for it, ordered up a lift or not; one that casts in the air is in no shadow. */
 export function shadowedAbove(ground: Ground, low: Party, high: Party): boolean {
-  if (!ground.tiered || aloft(ground, high) || riding(ground, high) || riding(ground, low)) {
+  if (!ground.tiered || aloft(ground, low) || aloft(ground, high) || riding(ground, high)) {
     return false;
   }
 
