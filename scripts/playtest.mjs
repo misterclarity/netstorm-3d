@@ -92,7 +92,8 @@ const cameraStill = (page) => page.waitForFunction(() => !document.getElementByI
  * The sun's shadow map comes from a cache (src/shadow-cache.js), and must be the one three.js would
  * draw: the battle goes on for a few frames, `times` over, and each time the map is compared texel for
  * texel with one drawn in full by three.js itself. `meddle` (a function of the page, of the cache and
- * the time round) may change something first.
+ * the time round) may change something first. And all the ground there is lies in the sun's box, the
+ * islands' rock with it, so that no island goes without shadows.
  */
 async function shadowsTrue(page, where, { times = 4, frames = 4, meddle = null } = {}) {
   const got = await page.evaluate(([rounds, steps, fn]) => {
@@ -168,7 +169,7 @@ async function shadowsTrue(page, where, { times = 4, frames = 4, meddle = null }
       for (let i = 0; i < px.length; i += 4) { wrong += px[i] + px[i + 1] * 256; drawn += px[i + 2] + px[i + 3] * 256; }
       return { wrong, drawn: drawn / w / h };
     };
-    const out = { wrong: [], drawn: 0, map: '', kept: 0, loose: 0 };
+    const out = { wrong: [], drawn: 0, map: '', kept: 0, loose: 0, outside: 0, most: 0 };
     for (let n = 0; n < rounds; n++) {
       change?.(cache, n);
       for (let i = 0; i < steps; i++) { scene.tick(scene.time, 33); frame(); }
@@ -182,11 +183,25 @@ async function shadowsTrue(page, where, { times = 4, frames = 4, meddle = null }
     differ.dispose();
     wide.dispose();
     out.map = `${cache.map.width}x${cache.map.height}`;
+    // every corner of the islands' rock and of a city, and the four of each cell of ground or bridge, on the map
+    const { G, groundAt, wx, wz } = window.NS3D, cam = sun.shadow.camera, at = new THREE.Vector3();
+    const see = (matrix) => { at.applyMatrix4(matrix).project(cam); const far = Math.max(Math.abs(at.x), Math.abs(at.y), Math.abs(at.z)); out.most = Math.max(out.most, far); if (!(far < 1)) out.outside++; };
+    for (const id of ['terrain', 'city']) document.getElementById(id)?.object3D.traverse((o) => {
+      if (!o.isMesh || o.isInstancedMesh || !(o.castShadow || o.receiveShadow)) return;
+      const p = o.geometry.attributes.position;
+      for (let i = 0; i < p.count; i++) { at.fromBufferAttribute(p, i); see(o.matrixWorld); }
+    });
+    const world = document.getElementById('world').object3D.matrixWorld;
+    for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) if (G.view.terrain[y * 256 + x]) for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+      at.set(wx(x + dx), groundAt(x + 0.5, y + 0.5), wz(y + dy));
+      see(world);
+    }
     // the page's own frame again: the picture above was of one pixel
     sm.needsUpdate = true;
     return out;
   }, [times, frames, meddle && meddle.toString()]);
   if (got.wrong.length) throw new Error(`the shadow map from the cache is not the one drawn in full (${where}): ${JSON.stringify(got)}`);
+  if (got.outside) throw new Error(`${got.outside} corners of the ground lie outside the sun's shadow box (${where}): ${JSON.stringify(got)}`);
   // (a map with nothing on it would pass the comparison)
   if (!(got.drawn > 0.02)) throw new Error(`hardly anything on the shadow map (${where}): ${JSON.stringify(got)}`);
   return got;
@@ -198,6 +213,39 @@ async function dropGraphics(page) {
   await page.waitForTimeout(500);
   await page.evaluate(() => { document.querySelector('a-scene').renderer.forceContextRestore(); });
   await page.waitForFunction(() => { const { renderer } = document.querySelector('a-scene'); return !renderer.getContext().isContextLost() && renderer.info.render.frame > 2; }, null, { timeout: 30000 });
+}
+
+/**
+ * On a table the islands' shadows fall on what is under them: in AR on the real one, else on the
+ * paving round it too. The top of something nine cells tall on every cell of the ground, followed down
+ * the sun's rays to there, must lie in the sun's shadow box, at each of the `zooms`.
+ */
+async function shadowsReach(page, where, zooms = [1]) {
+  for (const zoom of zooms) {
+    const got = await page.evaluate((closer) => {
+      const scene = document.querySelector('a-scene'), xr = scene.systems['ns-xr'], { Vector3 } = AFRAME.THREE, { G, wx, wz, groundAt } = window.NS3D;
+      const cam = document.getElementById('sun').getObject3D('light').shadow.camera, world = document.getElementById('world').object3D, p = new Vector3(), was = xr.zoom;
+      xr.zoom = closer;
+      xr.layout();
+      scene.renderer.shadowMap.needsUpdate = true;
+      scene.renderer.render(scene.object3D, scene.camera);
+      const { catcher, floor } = xr.scenery, under = (catcher.visible ? catcher : floor).getWorldPosition(new Vector3()).y, along = cam.getWorldDirection(new Vector3());
+      const out = { zoom: closer, shadows: 0, lost: 0, most: 0 };
+      for (let i = 0; i < 256 * 256; i++) if (G.view.terrain[i]) {
+        const x = i % 256 + 0.5, y = Math.floor(i / 256) + 0.5;
+        p.set(wx(x), groundAt(x, y) + 9, wz(y)).applyMatrix4(world.matrixWorld);
+        p.addScaledVector(along, (under - p.y) / along.y).project(cam);
+        const far = Math.max(Math.abs(p.x), Math.abs(p.y), Math.abs(p.z));
+        out.shadows++;
+        out.most = Math.max(out.most, far);
+        if (!(far < 1)) out.lost++;
+      }
+      xr.zoom = was;
+      xr.layout();
+      return out;
+    }, zoom);
+    if (!got.shadows || got.lost) throw new Error(`the shadows under the islands end short (${where}): ${JSON.stringify(got)}`);
+  }
 }
 
 const SCENARIOS = {
@@ -1623,7 +1671,8 @@ SCENARIOS.skirmish = async () => {
 /**
  * Shadows, on the largest map there is: nine islands on three levels. In battle the shadow map, most
  * of it kept in a cache, stays the one three.js would draw; and also when what the cache holds is
- * hidden, moved, bent or taken away, and when the graphics card drops the page and takes it back.
+ * hidden, moved, bent or taken away, when a bridge is laid beyond the sun's box (which grows to take
+ * it in), and when the graphics card drops the page and takes it back.
  */
 SCENARIOS.shadows = async () => {
   const { page, errors } = await open({ width: 1000, height: 760 });
@@ -1662,9 +1711,33 @@ SCENARIOS.shadows = async () => {
     if (n === 6) decor.visible = false;
     if (n === 7) decor.visible = true;
   } });
+  // a bridge out to the edge of the map: the one that ends furthest beyond the sun's box
+  const reach = () => page.evaluate(() => { const { box } = document.getElementById('sun').components['ns-sun']; return [box.min.x, box.max.x, box.min.y, box.max.y].map(Math.round); });
+  const before = await reach();
+  const beyond = await page.evaluate(() => {
+    const { G, wx, wz, stepWorld } = window.NS3D, w = G.world, N = 256, at = new AFRAME.THREE.Vector3(), cam = document.getElementById('sun').getObject3D('light').shadow.camera;
+    let best = null;
+    for (let y = 1; y < N - 1; y++) for (let x = 1; x < N - 1; x++) if (w.terrain[y * N + x] === 1) for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const n = dx ? (dx > 0 ? N - 2 - x : x - 1) : dy > 0 ? N - 2 - y : y - 1;
+      at.set(wx(x + dx * n), 0, wz(y + dy * n)).project(cam);
+      const far = Math.max(Math.abs(at.x), Math.abs(at.y));
+      if (n > 1 && far > (best?.far ?? 0)) best = { x, y, dx, dy, n, far };
+    }
+    const { x, y, dx, dy, n, far } = best;
+    for (let k = 1; k <= n; k++) { const i = (y + dy * k) * N + x + dx * k; if (w.terrain[i]) continue; w.terrain[i] = 2; w.owner[i] = 1; w.links[i] = dx ? 10 : 5; w.level[i] = w.level[y * N + x]; }
+    w.invalidateTerrain();
+    stepWorld();
+    return far;
+  });
+  if (!(beyond > 1)) throw new Error(`no bridge would leave the sun's box: ${beyond}`);
+  await page.waitForFunction((was) => { const { box } = document.getElementById('sun').components['ns-sun']; return [box.min.x, box.max.x, box.min.y, box.max.y].map(Math.round).join() !== was; },
+    before.join(), { timeout: 30000 }).catch(() => { throw new Error(`the sun's box did not grow: ${before}`); });
+  const after = await reach();
+  if (!(after[1] > before[1] || after[3] > before[3] || after[0] < before[0] || after[2] < before[2])) throw new Error(`the sun's box shrank: ${before} to ${after}`);
+  const wider = await shadowsTrue(page, 'a bridge to the edge of the map');
   await dropGraphics(page);
   await shadowsTrue(page, 'the graphics context lost and restored');
-  console.log(`  the shadow map ${battle.map}, ${battle.kept} casters kept and ${battle.loose} drawn each time, the same as drawn in full; so with what was kept hidden, moved, bent, taken away; and after a lost context`);
+  console.log(`  the shadow map ${battle.map}, ${battle.kept} casters kept and ${battle.loose} drawn each time, the same as drawn in full; so with what was kept hidden, moved, bent, taken away; a bridge to the map's edge took the sun's box from ${before} to ${after} (${wider.map}); and after a lost context`);
   return errors;
 };
 
@@ -1794,8 +1867,9 @@ SCENARIOS.tabletop = async () => {
     throw new Error('a click on the table did not build the Workshop');
   }
 
-  // the shadows on the table's small world
+  // the shadows on the table's small world, and on the paving round it, from afar and close by
   await shadowsTrue(page, 'on the table');
+  await shadowsReach(page, 'on the paving round the table', [1, 0.5, 4]);
 
   // a headset with two controllers, as far as the game sees them
   const vr = await page.evaluate(() => {
@@ -2540,6 +2614,10 @@ SCENARIOS.cities = async () => {
   const up = await where();
   if (up.level !== 1 || up.y !== 99 || up.done < 2) throw new Error(`ridden up to the domed hall: ${JSON.stringify(up)}`);
   await shadowsTrue(page, 'Altamar');
+  // in AR its shadows fall on a real table, far under its highest level
+  await page.evaluate(() => { document.querySelector('a-scene').systems['ns-xr'].setMode('ar'); });
+  await shadowsReach(page, 'Altamar on a table in AR');
+  await page.evaluate(() => { document.querySelector('a-scene').systems['ns-xr'].setMode(null); });
   console.log(`  Concord: ${concord.meshes} meshes, ${concord.folk} townsfolk; walked ${seen.at(-1).x - from.x} cells east through his eyes; the Sun market ticked; the lamps lit at night. Altamar: ${altamar.meshes} meshes, ${lifts.posts / 4} lifts, ridden up to the domed hall`);
   return errors;
 };

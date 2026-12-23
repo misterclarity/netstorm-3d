@@ -100,11 +100,9 @@
        and a cliff's shadow -->
   <a-entity id="table">
     <a-entity id="world">
+      <!-- (its shadow box and map are fitted to the battlefield: ns-sun) -->
       <a-entity id="sun" position="-70 95 55" ns-sun
-                light="type: directional; color: #ffe4b8; intensity: 2.7; target: #sun-target; castShadow: true;
-                       shadowMapWidth: 4096; shadowMapHeight: 4096; shadowBias: -0.0004;
-                       shadowCameraLeft: -95; shadowCameraRight: 95; shadowCameraTop: 80; shadowCameraBottom: -80;
-                       shadowCameraNear: 10; shadowCameraFar: 340"></a-entity>
+                light="type: directional; color: #ffe4b8; intensity: 2.7; target: #sun-target; castShadow: true"></a-entity>
       <a-entity id="sun-target" position="0 0 0"></a-entity>
       <a-entity id="terrain" ns-terrain></a-entity>
       <a-entity id="decor" ns-decor></a-entity>
