@@ -109,6 +109,26 @@ function steamMaterial() {
   return steamMat;
 }
 
+/**
+ * A geometry with each of its corners kept once (three.js's polyhedra have one for every triangle
+ * that meets there): as many triangles, and a quarter of the corners to work out, or fewer. For
+ * flat-shaded materials, which take their normals from the triangles drawn: the look is the same.
+ */
+export function weld(geo) {
+  const p = geo.attributes.position, at = new Map(), corners = [], index = [];
+  for (let i = 0; i < p.count; i++) {
+    const corner = [p.getX(i), p.getY(i), p.getZ(i)], key = corner.map((v) => Math.round(v * 1e5)).join();
+    if (!at.has(key)) { at.set(key, corners.length / 3); corners.push(...corner); }
+    index.push(at.get(key));
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.Float32BufferAttribute(corners, 3));
+  out.setIndex(index);
+  out.computeVertexNormals();
+  geo.dispose();
+  return out;
+}
+
 /* ------------------------------------------ baking ------------------------------------------ */
 const bakeCache = new Map();
 

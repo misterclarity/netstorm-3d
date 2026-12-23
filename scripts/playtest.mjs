@@ -1669,8 +1669,9 @@ SCENARIOS.skirmish = async () => {
 };
 
 /**
- * Shadows, on the largest map there is: nine islands on three levels. In battle the shadow map, most
- * of it kept in a cache, stays the one three.js would draw; and also when what the cache holds is
+ * Shadows, on the largest map there is: nine islands on three levels. Under the fog the plants it
+ * hides are not drawn, and those that are stand where they should. In battle the shadow map, most of
+ * it kept in a cache, stays the one three.js would draw; and also when what the cache holds is
  * hidden, moved, bent or taken away, when a bridge is laid beyond the sun's box (which grows to take
  * it in), and when the graphics card drops the page and takes it back.
  */
@@ -1683,7 +1684,30 @@ SCENARIOS.shadows = async () => {
   await page.waitForFunction(() => document.querySelector('#modal h2')?.textContent === 'Skirmish', null, { timeout: 20000 });
   await page.click('#modal button.main');
   await page.waitForTimeout(800);
+  const plants = () => page.evaluate(() => {
+    const M = new AFRAME.THREE.Matrix4(), out = { all: 0, shown: 0, drawn: 0, astray: 0 };
+    for (const { mesh, items } of Object.values(document.getElementById('decor').components['ns-decor'].meshes)) {
+      const shown = items.filter((it) => !it.hidden);
+      out.all += items.length;
+      out.shown += shown.length;
+      out.drawn += mesh.visible ? mesh.count : 0;
+      shown.forEach((it, n) => { mesh.getMatrixAt(n, M); const e = M.elements; if (n >= mesh.count || Math.hypot(e[12] - it.x, e[14] - it.z) > 0.01 || Math.abs(Math.hypot(e[0], e[1], e[2]) - it.scale) > 0.01) out.astray++; });
+    }
+    return out;
+  });
+  const start = await plants();
+  if (!start.shown || start.shown > start.all / 2 || start.drawn !== start.shown || start.astray) throw new Error(`the plants under the fog: ${JSON.stringify(start)}`);
   await fastForward(page, 1500);
+  // his Priest set down by the enemy's Temple explores that island: its plants are drawn too
+  await page.evaluate(() => {
+    const { G, NS, stepWorld } = window.NS3D, foe = G.world.templeOf(2);
+    Object.assign(G.world.priestOf(NS.ME), { x: foe.x - 5, y: foe.y + 2, path: [] });
+    stepWorld();
+  });
+  await page.waitForFunction((was) => Object.values(document.getElementById('decor').components['ns-decor'].meshes).reduce((n, { mesh }) => n + (mesh.visible ? mesh.count : 0), 0) > was,
+    start.drawn, { timeout: 30000 }).catch(() => {});
+  const later = await plants();
+  if (!(later.shown > start.shown) || later.drawn !== later.shown || later.astray) throw new Error(`the plants of an island newly explored: ${JSON.stringify(later)}`);
   const battle = await shadowsTrue(page, 'a battle on nine islands', { times: 6 });
   if (battle.kept < 40) throw new Error(`hardly anything is kept in the cache: ${JSON.stringify(battle)}`);
   // the bridges and the lifts are written again all the time: while they stand where they stood, they stay in the cache
@@ -1737,7 +1761,7 @@ SCENARIOS.shadows = async () => {
   const wider = await shadowsTrue(page, 'a bridge to the edge of the map');
   await dropGraphics(page);
   await shadowsTrue(page, 'the graphics context lost and restored');
-  console.log(`  the shadow map ${battle.map}, ${battle.kept} casters kept and ${battle.loose} drawn each time, the same as drawn in full; so with what was kept hidden, moved, bent, taken away; a bridge to the map's edge took the sun's box from ${before} to ${after} (${wider.map}); and after a lost context`);
+  console.log(`  plants drawn: ${start.drawn} of ${start.all} under the fog, ${later.drawn} later; the shadow map ${battle.map}, ${battle.kept} casters kept and ${battle.loose} drawn each time, the same as drawn in full; so with what was kept hidden, moved, bent, taken away; a bridge to the map's edge took the sun's box from ${before} to ${after} (${wider.map}); and after a lost context`);
   return errors;
 };
 
