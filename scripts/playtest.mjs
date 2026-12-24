@@ -2745,6 +2745,8 @@ SCENARIOS.td = async () => {
   await page.waitForFunction(() => document.querySelector('#modal h2')?.textContent.includes('Mossbridge'), null, { timeout: 30000 });
   await page.click('#modal button.main');
   await page.waitForTimeout(1500);
+  // (its bar comes as the battle's first frame is drawn, and on a busy machine that can take longer)
+  await page.waitForFunction(() => document.getElementById('tdBar')?.hidden === false, null, { timeout: 20000 }).catch(() => {});
   const drawn = await page.evaluate(() => {
     const c = document.getElementById('td').components['ns-td'];
     return { frames: c.frames.length, gates: c.gates.length, bar: !document.getElementById('tdBar').hidden, bottom: document.getElementById('bar').style.display, goal: document.getElementById('goal').hidden, fog: window.NS3D.FOG.on };
@@ -2856,8 +2858,12 @@ SCENARIOS.td = async () => {
     .catch(() => { throw new Error('How to play in a battle is not the battle\'s own'); });
   await page.click('#modal button.main');
   await page.waitForFunction(() => !window.NS3D.G.paused, null, { timeout: 5000 });
-  const bar = await page.evaluate(() => document.querySelector('#tdBar .td-hero-bar')?.textContent.replace(/\s+/g, ' ').trim());
-  if (!/Rally \d+ s/.test(bar) || !/Hammer \d+ s/.test(bar) || !/Guard (\d+ s|waits)/.test(bar)) throw new Error(`the bar does not count down his acts: ${bar}`);
+  // (the bar is drawn anew every 150 ms: the Rally may have been called since it last was)
+  await page.waitForFunction(() => {
+    const bar = document.querySelector('#tdBar .td-hero-bar')?.textContent ?? '';
+    return /Rally\s+\d+ s/.test(bar) && /Hammer\s+\d+ s/.test(bar) && /Guard\s+(\d+ s|waits)/.test(bar);
+  }, null, { timeout: 5000 })
+    .catch(async () => { throw new Error(`the bar does not count down his acts: ${await page.evaluate(() => document.querySelector('#tdBar .td-hero-bar')?.textContent.replace(/\s+/g, ' ').trim())}`); });
   // the battle won: its stars kept and told as points for the Priest, the next battle open
   await page.evaluate(() => {
     const { G, submit, stepWorld } = window.NS3D, w = G.world, td = w.td;
