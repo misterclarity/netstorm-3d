@@ -2143,6 +2143,34 @@ CHANGES.push({
   ], 'snapshot');`,
 });
 
+// The open sky as it is at each move (a fix, for every level). netstorm-web's opponent heads its bridges
+// only for sky a bridge can still come to, the largest stretch there is, and keeps its map of that sky
+// (`openSky` in ai.ts) until the world counts a change to its ground (`terrainRevision`). But its worker
+// gets a new copy of the world for each move, and a new copy starts that count at 0: it planned a whole
+// match on the sky of its first move, headed for places its own bridges had closed off since, and at
+// Hard on level maps laid over a third of its pieces only to empty its hand. Now the map is kept for the
+// world object it was made of as well, and each move reads the world through one of its own
+// (`withBuildingsCached`): each move makes its own map, in the worker or not.
+CHANGES.push({
+  file: 'ai.ts',
+  why: 'the open sky is that of the world the computer is given',
+  was: `  openRevision: -1,`,
+  now: `  openRevision: -1,
+  /** (netstorm-3d) And the world it was found in: a new object at each move (withBuildingsCached). */
+  openWorld: null as WorldView | null,`,
+}, {
+  file: 'ai.ts',
+  why: 'the open sky is that of the world the computer is given',
+  was: `  if (scratch.openRevision === world.terrainRevision) {`,
+  now: `  if (scratch.openWorld === world && scratch.openRevision === world.terrainRevision) {`,
+}, {
+  file: 'ai.ts',
+  why: 'the open sky is that of the world the computer is given',
+  was: `  scratch.openRevision = world.terrainRevision;`,
+  now: `  scratch.openWorld = world;
+  scratch.openRevision = world.terrainRevision;`,
+});
+
 // Walking by hand, cover, and lifts that stand as buildings (netstorm-3d).
 //
 // Walking by hand: a Priest taken over in first person (src/systems/ns-fp.js) is walked by

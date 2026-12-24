@@ -148,6 +148,47 @@ for (const [level, want] of [['hard', true], ['easy', false]]) {
 }
 console.log('waiting: at Hard carriers wait by a wounded enemy Priest, at Easy none');
 
+// The computer plans each move on the sky as it is then (scripts/house-rules.mjs), here on a new copy
+// of the world each time, as its worker does (on the live world the old fault does not show): with a
+// ring of bridge laid between two moves about the point its siege is headed for, it turns to another,
+// out in the largest stretch of sky, where a bridge can still come.
+{
+  const turns = [];
+  for (const seed of [1, 2, 3, 4]) {
+    const w = NS.createMatchWorld(defs, DATA.maps, DATA.missions, { ...NS.DEFAULT_OPTIONS, lang: 'en', mode: 'skirmish', opponent: 'ai', theme: 'wind', enemyTheme: 'rain', islands: 4, difficulty: 'hard', storm: 2000, seed, spells: 'none' }, { known: [], altarLevel: 1 });
+    const mind = NS.createAiMemory(seed + 2);
+    const siege = () => {
+      const raw = structuredClone(w.handoff());
+      for (const g of ['terrain', 'owner', 'links', 'wear', 'occupant']) raw[g] = Array.from(raw[g]);
+      NS.aiMove(NS.World.fromSnapshot(raw).view(), { player: 2, difficulty: 'hard' }, mind, () => {});
+      return mind.siege && { ...mind.siege };
+    };
+    // the stretch of sky about a point
+    const stretch = ({ x, y }) => {
+      const seen = new Set([w.at(x, y)]);
+      for (const i of seen) for (const [dx, dy] of NS.DIRS) {
+        const nx = (i % NS.W) + dx, ny = ((i / NS.W) | 0) + dy;
+        if (w.inside(nx, ny) && w.terrain[w.at(nx, ny)] === 0) seen.add(w.at(nx, ny));
+      }
+      return seen;
+    };
+    const first = siege();
+    if (!first) fail(`the computer's siege is headed nowhere at its first move (map ${seed})`);
+    const ring = [];
+    for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
+      const i = w.at(first.x + dx, first.y + dy);
+      if (Math.max(Math.abs(dx), Math.abs(dy)) === 3 && w.terrain[i] === 0) ring.push(i);
+    }
+    const wide = stretch(first).size;
+    for (const i of ring) { w.terrain[i] = 2; w.owner[i] = NS.ME; }
+    w.invalidateTerrain();
+    const then = siege(), pocket = stretch(first).size, out = then ? stretch(then).size : 0;
+    turns.push({ seed, first: `${first.x},${first.y}`, then: then && `${then.x},${then.y}`, wide, pocket, out });
+  }
+  if (turns.some((t) => t.pocket > 25 || t.out < t.wide / 2)) fail(`the computer's siege once the sky about its point is walled off: ${JSON.stringify(turns)}`);
+  console.log(`the sky: walled off from the point its siege is headed for, the computer turns to another (${turns.map((t) => `${t.first} → ${t.then}`).join('; ')})`);
+}
+
 // The HUD's account of Energy (src/energy.js) agrees with the rules everywhere: for every unit
 // that needs Energy, at every site where the rules have nothing else against it, `ok` is whether
 // the rules build it. Its own module reads A-Frame's THREE as it loads; a stand-in will do here.
@@ -1219,8 +1260,6 @@ console.log(`energy: ${sites} sites agree with the rules, ${short} of them short
     };
     isle(2, own);
     isle(NS.ME, foe);
-    // the opponent keeps its map of the open sky by the terrain's revision: each map here has its own
-    w.terrainRevision += 1000 * openings.length;
     // the point of the siege after a move, headed for another before it or for none
     const siege = (tiered, headed = null) => {
       const mind = Object.assign(NS.createAiMemory(seed + 2), { siege: headed });

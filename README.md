@@ -657,7 +657,14 @@ carrier lost every minute and a half on both sides for fifteen minutes); and a g
 Energy at a bridge head that already has some gets
 one more Generator there, up to three (this game's Energy counts icons, and the opponent only ever
 laid a Generator where there was no Energy at all: Normal stood six cells from an idle enemy's
-Temple for four minutes with 1500 Storm Power). `npm run check` checks the carriers in wait. A Priest sent to a geyser works that one
+Temple for four minutes with 1500 Storm Power). At every level **it plans its bridges on the sky as
+it is at each move**: netstorm-web's opponent keeps its map of the sky a bridge can still come to
+until the world counts a change to its ground, and the new copy of the world its worker gets for
+each move has never counted one, so it planned a whole match on the sky of its first move, headed
+for places its own bridges had closed off since (at Hard on level islands over a third of its pieces
+were laid only to empty its hand; there it now beats an idle player in 16 minutes, where it took 20).
+`npm run check` checks the carriers in wait, and that a siege turns from a place walled off since its
+last move. A Priest sent to a geyser works that one
 alone: when it is spent he stops and waits for orders, where netstorm-web walks him on to the
 geyser nearest his Temple, which can take him to the front. Golems and air ships still move on.
 **On tiered islands it reckons fire across levels** as the rules fire (`sim/heights-ai.ts`, laid in

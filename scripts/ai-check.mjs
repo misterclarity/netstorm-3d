@@ -92,9 +92,7 @@ const file = (name) => resolve(`build/ai-check-${name}.mjs`);
 for (const [name, memo] of [['plain', null], ['kept', 'gated']]) await esbuild.build({ ...common, outfile: file(name), plugins: [messages, houseRules({ memo })] });
 
 /** What a function of a bundle gives, called in a thread of its own once a processor is free. A thread
- * has an engine of its own, as the page's worker has for its one match: the opponent keeps some of
- * what it works out of a map (the open sky) from one world to the next, and two games in one engine
- * would share it. */
+ * has an engine of its own, as the page's worker has for its one match. */
 const waiting = [];
 let free = availableParallelism();
 const next = () => {
