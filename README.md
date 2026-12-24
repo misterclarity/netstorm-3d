@@ -663,8 +663,10 @@ until the world counts a change to its ground, and the new copy of the world its
 each move has never counted one, so it planned a whole match on the sky of its first move, headed
 for places its own bridges had closed off since (at Hard on level islands over a third of its pieces
 were laid only to empty its hand; there it now beats an idle player in 16 minutes, where it took 20).
-`npm run check` checks the carriers in wait, and that a siege turns from a place walled off since its
-last move. A Priest sent to a geyser works that one
+It still picks a geyser its own bridge has closed in, since its ground borders on the sky there, but
+now lays bridge about it from outside, mostly for nothing (at Hard a quarter of its pieces on level
+islands, a third on tiered ones). `npm run check` checks the carriers in wait, and that a siege turns
+from a place walled off since its last move. A Priest sent to a geyser works that one
 alone: when it is spent he stops and waits for orders, where netstorm-web walks him on to the
 geyser nearest his Temple, which can take him to the front. Golems and air ships still move on.
 **On tiered islands it reckons fire across levels** as the rules fire (`sim/heights-ai.ts`, laid in
