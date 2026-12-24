@@ -153,11 +153,11 @@ AFRAME.registerSystem('ns-xr', {
 
   game() { return this.el.systems['ns-game']; },
   rig() { return $('camera')?.components['orbit-rig']; },
+  sun() { return $('sun')?.components['ns-sun']; },
 
   setup() {
     this.table = $('table').object3D;
     this.world = $('world').object3D;
-    this.sunEl = $('sun');
     this.scenery = makeScenery();
     this.el.object3D.add(this.scenery.floor);
     this.table.add(this.scenery.stand, this.scenery.catcher);
@@ -256,7 +256,7 @@ AFRAME.registerSystem('ns-xr', {
     }
     if (mode === 'ar') this.startPlacing();
     else this.stopPlacing();
-    this.sunMap(mode === 'vr' || mode === 'ar' ? 2048 : null);
+    this.sun()?.headset(mode === 'vr' || mode === 'ar');
     this.measured = null;
     this.measure();
     this.layout();
@@ -313,34 +313,8 @@ AFRAME.registerSystem('ns-xr', {
     const scene = this.el.object3D;
     if (m === 'ar' && scene.fog) { this.fog = scene.fog; scene.fog = null; }
     if (m !== 'ar' && this.fog) { scene.fog = this.fog; this.fog = null; }
-    this.shadows(m ? this.scale() : 1);
-  },
-
-  /** The sun's shadow box, made to fit the battlefield at scale `s` (metres per cell). */
-  shadows(s) {
-    const light = this.sunEl.getObject3D('light');
-    if (!light?.shadow) return;
-    const d = this.sunEl.getAttribute('light'), cam = light.shadow.camera;
-    cam.left = d.shadowCameraLeft * s;
-    cam.right = d.shadowCameraRight * s;
-    cam.top = d.shadowCameraTop * s;
-    cam.bottom = d.shadowCameraBottom * s;
-    cam.near = d.shadowCameraNear * s;
-    cam.far = d.shadowCameraFar * s;
-    cam.updateProjectionMatrix();
-    light.shadow.normalBias = (this.sunEl.getAttribute('ns-sun')?.normalBias ?? 0.04) * s;
-  },
-
-  /** A smaller shadow map for a headset, which draws every frame twice; null for the screen's. */
-  sunMap(size) {
-    const light = this.sunEl.getObject3D('light');
-    if (!light?.shadow) return;
-    this.mapSize ??= light.shadow.mapSize.x;
-    const want = size ?? this.mapSize;
-    if (light.shadow.mapSize.x === want) return;
-    light.shadow.mapSize.set(want, want);
-    light.shadow.map?.dispose();
-    light.shadow.map = null;
+    // the islands' shadows fall on the table in AR, else on the paving round it too
+    this.sun()?.place(m ? this.scale() : 1, m ? W.position.y + (m === 'ar' ? 0 : T.position.y) : 0);
   },
 
   /** How deep the islands' rock reaches under their ground, in cells. */

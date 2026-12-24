@@ -351,7 +351,7 @@ AFRAME.registerComponent('ns-td', {
       // over his head: his model's height, or as a sprite, drawn larger (ns-units.js HERO_SPRITE),
       // the 21 pixels his frames stand above his feet
       const sprite = this.el.sceneEl.systems['ns-art'].mode === 'sprites';
-      h.bar.position.set(at.x, at.y + (sprite ? (21 / 16) * 1.35 + 0.55 : (el.components['ns-unit']?.rep.height ?? 2.2) + 0.4), at.z);
+      h.bar.position.set(at.x, at.y + (sprite ? (21 / 16) * 1.35 + 0.55 : (el.components['ns-unit']?.rep?.height ?? 2.2) + 0.4), at.z);
       h.bar.quaternion.copy(this.el.sceneEl.camera.getWorldQuaternion(this.q));
       h.fill.scale.x = Math.max(0.001, hero.down > 0 ? 0 : f);
       h.fill.position.x = -0.9 * (1 - (hero.down > 0 ? 0 : f));

@@ -3,6 +3,7 @@
  * Use several on one entity with A-Frame's multiple-instance syntax: ns-clouds__low, ns-clouds__high.
  */
 import { hash } from '../state.js';
+import { weld } from '../models.js';
 
 const { THREE } = AFRAME;
 
@@ -32,7 +33,7 @@ AFRAME.registerComponent('ns-clouds', {
     }
     // sunlit: a warm white, their shade a soft peach rather than grey
     const material = new THREE.MeshLambertMaterial({ color: '#fffaf0', emissive: '#8a7466', emissiveIntensity: 0.26, flatShading: true });
-    const mesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), material, puffs.length);
+    const mesh = new THREE.InstancedMesh(weld(new THREE.IcosahedronGeometry(1, 1)), material, puffs.length);
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
     puffs.forEach(([x, y, z, s], i) => {
       q.setFromEuler(e.set(0, hash(i, 3, 3) * 6, 0));

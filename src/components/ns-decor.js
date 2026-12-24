@@ -15,10 +15,12 @@
  * building going up or coming down only hides or shows the plants around it, and an island that
  * changes hands only recolours its own: no new layout, no new meshes. Under the fog of war
  * (src/fog.js) nothing grows that the player has not explored: it shows as the haze thins away.
+ * What is hidden is not drawn at all (pack): of a map still under the fog that is most of it.
  */
 import { G, WORLD, wx, wz, hash, playerTheme } from '../state.js';
 import { heightOfCell } from '../heights.js';
 import { FOG } from '../fog.js';
+import { weld } from '../models.js';
 
 const { THREE } = AFRAME;
 const ISLAND = 1;
@@ -30,12 +32,12 @@ const GEO = {
   // low spheres, shared corners and all (fewer corners than a faceted ball, a map has thousands)
   crown: new THREE.SphereGeometry(0.36, 7, 5).translate(0, 0.82, 0),
   crownTop: new THREE.SphereGeometry(0.24, 6, 4).translate(0.12, 1.08, -0.06),
-  blossom: new THREE.OctahedronGeometry(0.055, 0),
+  blossom: weld(new THREE.OctahedronGeometry(0.055, 0)),
   pine: new THREE.ConeGeometry(0.34, 0.75, 6).translate(0, 0.7, 0),
   pineTop: new THREE.ConeGeometry(0.24, 0.55, 6).translate(0, 1.08, 0),
   bush: new THREE.SphereGeometry(0.24, 7, 4).scale(1, 0.72, 1).translate(0, 0.14, 0),
-  rock: new THREE.DodecahedronGeometry(0.2, 0).scale(1.2, 0.62, 1).translate(0, 0.08, 0),
-  flower: new THREE.IcosahedronGeometry(0.06, 0).translate(0, 0.07, 0),
+  rock: weld(new THREE.DodecahedronGeometry(0.2, 0).scale(1.2, 0.62, 1).translate(0, 0.08, 0)),
+  flower: weld(new THREE.IcosahedronGeometry(0.06, 0).translate(0, 0.07, 0)),
   tuft: new THREE.ConeGeometry(0.05, 0.3, 3).translate(0, 0.15, 0),
 };
 /** How much bigger than its part above each kind is drawn: the trees and the bushes twice. */
@@ -69,7 +71,9 @@ AFRAME.registerComponent('ns-decor', {
   init() {
     this.group = new THREE.Group();
     this.el.setObject3D('decor', this.group);
-    this.meshes = {}; // kind → { mesh, items: [{ cell, x, z, scale, turn, role, pick, color, hidden }] }
+    // kind → { mesh, items: [{ cell, x, y, z, scale, turn, role, pick, hidden }], places, colors, stale }:
+    // the places (matrices) and colours of all its items, in their order; the mesh holds those shown
+    this.meshes = {};
     this.standing = '';
     this.owners = 0;
     this.wait = 0;
@@ -106,6 +110,7 @@ AFRAME.registerComponent('ns-decor', {
     if (standing !== this.standing || this.fogRev !== FOG.revision) this.clearAround(standing);
     const owners = this.ownersSig();
     if (owners !== this.owners) this.recolor(owners);
+    this.pack();
   },
 
   /** The whole lot for the islands as they are: every cell of island ground that may grow something. */
@@ -182,22 +187,44 @@ AFRAME.registerComponent('ns-decor', {
     this.cells = [...cells];
     for (const [kind, items] of Object.entries(lots)) {
       if (!items.length) continue;
-      const mesh = new THREE.InstancedMesh(GEO[kind], MAT, items.length);
-      items.forEach((item, n) => mesh.setMatrixAt(n, this.matrix(item, false)));
+      const mesh = new THREE.InstancedMesh(GEO[kind], MAT, items.length), places = new Float32Array(items.length * 16);
+      items.forEach((item, n) => this.matrix(item).toArray(places, n * 16));
+      mesh.instanceMatrix.array.set(places);
+      mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(items.length * 3), 3);
       mesh.castShadow = SHADOWS.has(kind);
       mesh.receiveShadow = false;
-      mesh.computeBoundingSphere();
-      this.meshes[kind] = { mesh, items };
+      mesh.computeBoundingSphere(); // (round all of them, whichever are shown)
+      this.meshes[kind] = { mesh, items, places, colors: new Float32Array(items.length * 3), stale: true };
       this.group.add(mesh);
     }
     this.standing = '';
     this.owners = 0;
     this.recolor(this.ownersSig());
     this.clearAround(this.standingSig());
+    this.pack();
   },
 
-  matrix(item, hidden) {
-    return M4.compose(P.set(item.x, item.y + 0.02, item.z), Q.setFromAxisAngle(UP, item.turn), S.setScalar(hidden ? 0 : item.scale));
+  matrix(item) {
+    return M4.compose(P.set(item.x, item.y + 0.02, item.z), Q.setFromAxisAngle(UP, item.turn), S.setScalar(item.scale));
+  },
+
+  /** Give the meshes that are out of date what is shown now, and only that: the hidden plants are not drawn. */
+  pack() {
+    for (const lot of Object.values(this.meshes)) {
+      if (!lot.stale) continue;
+      lot.stale = false;
+      const { mesh, items, places, colors } = lot, place = mesh.instanceMatrix.array, color = mesh.instanceColor.array;
+      let n = 0;
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].hidden) continue;
+        for (let k = 0; k < 16; k++) place[n * 16 + k] = places[i * 16 + k];
+        for (let k = 0; k < 3; k++) color[n * 3 + k] = colors[i * 3 + k];
+        n++;
+      }
+      mesh.count = n;
+      mesh.visible = n > 0;
+      mesh.instanceMatrix.needsUpdate = mesh.instanceColor.needsUpdate = true;
+    }
   },
 
   /** Hide the plants near what stands on the islands, and under the fog (and show again those no longer hidden). */
@@ -219,16 +246,11 @@ AFRAME.registerComponent('ns-decor', {
     }
     for (const [x, y] of v.residences) clear(x, y, 4, 4, 0);
     for (const d of v.dungeons ?? []) clear(d.x, d.y, 2, 2, 1);
-    for (const { mesh, items } of Object.values(this.meshes)) {
-      let changed = false;
-      items.forEach((item, n) => {
+    for (const lot of Object.values(this.meshes)) {
+      for (const item of lot.items) {
         const hidden = keep[item.cell] === 1 || (FOG.on && !FOG.seen[item.cell]);
-        if (hidden === item.hidden) return;
-        item.hidden = hidden;
-        mesh.setMatrixAt(n, this.matrix(item, hidden));
-        changed = true;
-      });
-      if (changed) mesh.instanceMatrix.needsUpdate = true;
+        if (hidden !== item.hidden) { item.hidden = hidden; lot.stale = true; }
+      }
     }
   },
 
@@ -236,13 +258,13 @@ AFRAME.registerComponent('ns-decor', {
   recolor(owners) {
     const v = G.view;
     this.owners = owners;
-    for (const { mesh, items } of Object.values(this.meshes)) {
-      items.forEach((item, n) => {
+    for (const lot of Object.values(this.meshes)) {
+      lot.items.forEach((item, n) => {
         const pal = PALETTE[v.owner[item.cell] ? playerTheme(v.owner[item.cell]) : 'sun'] ?? PALETTE.sun;
         const list = item.role === 'leaves' ? pal.leaves : item.role === 'flowers' ? pal.flowers : item.role === 'blossom' ? pal.blossom : item.role === 'rock' ? ROCKS : null;
-        mesh.setColorAt(n, C.set(list ? list[Math.floor(item.pick * list.length)] : item.role === 'grass' ? pal.grass : TRUNK));
+        C.set(list ? list[Math.floor(item.pick * list.length)] : item.role === 'grass' ? pal.grass : TRUNK).toArray(lot.colors, n * 3);
       });
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      lot.stale = true;
     }
   },
 });

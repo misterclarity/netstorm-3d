@@ -2,9 +2,9 @@
  * Everything on the battlefield as A-Frame entities. `ns-units` keeps one child
  * <a-entity ns-unit="id: N"> for each entity of the world (buildings, transports, flyers, priests,
  * crystals, geysers) and one <a-entity ns-residence> for each Residence; `ns-unit` draws its entity
- * as a model or a sprite card, moves it smoothly from cell to cell and shows its health. What the
- * fog of war hides from the player (src/fog.js) is not drawn: neither it nor its health bar, light
- * or explosion.
+ * as a model or a sprite card, moves it smoothly from cell to cell and shows its health, and under
+ * a gun firing down on tiered islands its aim in pips. What the fog of war hides from the player
+ * (src/fog.js) is not drawn: neither it nor its health bar, light or explosion.
  */
 import { G, NS, ART, TPS, PX, FACING_YAW, wx, wz, origin, playerTheme, defs, hash } from '../state.js';
 import { HEIGHTS, groundAt, flyAt, rideOf } from '../heights.js';
@@ -113,6 +113,18 @@ function barParts() {
     low: new THREE.MeshBasicMaterial({ color: '#ff6b5b', depthTest: false }),
   };
   return BAR;
+}
+
+/** The pips of a gun's aim (fire across levels): their shape and colours, shared by every gun. */
+let PIP = null;
+function pipParts() {
+  PIP ??= {
+    geo: new THREE.PlaneGeometry(0.17, 0.17),
+    off: new THREE.MeshBasicMaterial({ color: '#173a30', depthTest: false, transparent: true, opacity: 0.8 }),
+    on: new THREE.MeshBasicMaterial({ color: '#f2c14e', depthTest: false }),
+    stray: new THREE.MeshBasicMaterial({ color: '#ff6b5b', depthTest: false }),
+  };
+  return PIP;
 }
 
 AFRAME.registerComponent('ns-units', {
@@ -663,6 +675,7 @@ AFRAME.registerComponent('ns-unit', {
 
   healthBar(e, t) {
     const seen = this.model.visible || !!this.card?.visible;
+    this.aimPips(e, t, seen);
     const show = e.hp !== undefined && e.hpMax > 0 && seen && (e.hp < e.hpMax || G.selected === e.id) && G.fp?.id !== e.id;
     if (!show) { if (this.bar) this.bar.visible = false; return; }
     const parts = barParts();
@@ -684,6 +697,39 @@ AFRAME.registerComponent('ns-unit', {
     this.bar.position.y = this.rep.height + 0.6;
     this.bar.scale.setScalar(e.kind === 'building' ? 1.6 : 0.8);
     this.bar.quaternion.copy(cameraTurn(this.el.sceneEl, t));
+  },
+
+  /**
+   * Under a gun's health bar on tiered islands, while it fires down at a target on the ground: its
+   * aim (the house rules' fire across levels, sim/heights-fire.ts) in pips, one for each shell of the
+   * round, five a level down and three two levels down. They fill as its shells land, and the last
+   * lights red when its next shell at its target will stray.
+   */
+  aimPips(e, t, seen) {
+    const target = e.kind === 'building' && seen && G.world.tiered && e.target !== null && e.target !== undefined && G.fp?.id !== e.id
+      ? G.view.entities.get(e.target) : null;
+    const points = target ? NS.missPoints(G.world, e, target) : 0;
+    if (!points) { if (this.pips) this.pips.visible = false; return; }
+    const n = Math.round(NS.MISS_AT / points), parts = pipParts();
+    if (this.pips?.children.length !== n) {
+      if (this.pips) this.el.object3D.remove(this.pips);
+      this.pips = new THREE.Group();
+      for (let i = 0; i < n; i++) {
+        const pip = new THREE.Mesh(parts.geo, parts.off);
+        pip.position.x = (i - (n - 1) / 2) * 0.24;
+        pip.renderOrder = 11;
+        this.pips.add(pip);
+      }
+      this.el.object3D.add(this.pips);
+    }
+    const filled = Math.min(n - 1, Math.floor((G.world.aim.get(e.id) ?? 0) / points)), next = NS.nextShotStrays(G.world, e, target);
+    this.pips.children.forEach((pip, i) => { pip.material = i < filled ? parts.on : i === n - 1 && next ? parts.stray : parts.off; });
+    this.pips.userData = { n, filled, next };
+    this.pips.visible = true;
+    // a building's bar is drawn half as large again (healthBar): the pips just under it
+    this.pips.position.y = this.rep.height + 0.6 - 0.32;
+    this.pips.scale.setScalar(1.6);
+    this.pips.quaternion.copy(cameraTurn(this.el.sceneEl, t));
   },
 });
 

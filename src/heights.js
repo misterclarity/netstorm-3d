@@ -2,8 +2,8 @@
  * Tiered islands, a skirmish setting: the islands stand on three levels, the middle one and one
  * below and one above it, TIER cells apart. Bridges are laid flat on a level (the player picks
  * which with Q and E); where a bridge joins ground or bridge on another level, a lift carries the
- * walkers between them, slowly and in the open (the rules are in scripts/house-rules.mjs: the
- * world's `level` of each cell, the ride's time and the extra damage taken on it).
+ * walkers between them, slowly, its car taking the hits on them (the rules are in
+ * scripts/house-rules.mjs: the world's `level` of each cell, the ride's time and the lift's hit points).
  *
  * At the start of a match each island is given its level here, from where it lies (at Easy and
  * Normal both home islands on the middle level), at least one island above and one below; the

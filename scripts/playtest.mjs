@@ -48,6 +48,8 @@ async function open(viewport = { width: 1000, height: 640 }) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error' && m.text().includes('[netstorm-3d]')) errors.push(m.text()); });
+  // (what WebGL refuses to draw is left out of the picture, and only the console says so, call by call)
+  page.on('console', (m) => { if (/GL_INVALID/.test(m.text()) && !errors.some((e) => /GL_INVALID/.test(e))) errors.push(m.text()); });
   await page.route('**/*', (route) => {
     const u = route.request().url();
     if (u.includes('cdn.jsdelivr.net/npm/aframe@')) return route.fulfill({ path: AFRAME, contentType: 'application/javascript' });
@@ -85,6 +87,166 @@ const fastForward = (page, n) => page.evaluate((ticks) => {
  * rig knows: comparing its position between polls fails where no frame was drawn in between). */
 const cameraStill = (page) => page.waitForFunction(() => !document.getElementById('camera').components['orbit-rig'].moving(),
   null, { polling: 200, timeout: 30000 });
+
+/**
+ * The sun's shadow map comes from a cache (src/shadow-cache.js), and must be the one three.js would
+ * draw: the battle goes on for a few frames, `times` over, and each time the map is compared texel for
+ * texel with one drawn in full by three.js itself. `meddle` (a function of the page, of the cache and
+ * the time round) may change something first. And all the ground there is lies in the sun's box, the
+ * islands' rock with it, so that no island goes without shadows.
+ */
+async function shadowsTrue(page, where, { times = 4, frames = 4, meddle = null } = {}) {
+  const got = await page.evaluate(([rounds, steps, fn]) => {
+    const THREE = AFRAME.THREE, scene = document.querySelector('a-scene'), { renderer } = scene, gl = renderer.getContext(), sm = renderer.shadowMap;
+    const cache = scene.systems['ns-game'].shadows, sun = document.getElementById('sun').getObject3D('light'), change = fn && (0, eval)(`(${fn})`);
+    // a whole frame, in a picture of one pixel (the shadow map is drawn first, as large as ever)
+    const viewport = renderer.getViewport(new THREE.Vector4());
+    const frame = () => { sm.needsUpdate = true; renderer.setViewport(0, 0, 1, 1); renderer.render(scene.object3D, scene.camera); renderer.setViewport(viewport); };
+    const inFull = (target) => {
+      const { map } = sun.shadow, { render } = sm;
+      sun.shadow.map = target;
+      sm.render = cache.plain;
+      frame();
+      sm.render = render;
+      sun.shadow.map = map;
+    };
+    // the depths of the two maps side by side: a picture of what differs, TILE × TILE texels to a pixel
+    // (both copied first: a shadow map answers only whether something is nearer, not how near)
+    const TILE = 64, depths = (w, h, shadows = false) => {
+      const t = new THREE.WebGLRenderTarget(w, h, { format: THREE.RedFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+      t.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedShortType);
+      if (shadows) t.depthTexture.compareFunction = THREE.LessEqualCompare;
+      renderer.initRenderTarget(t);
+      return t;
+    };
+    const { state, properties } = renderer, copy = (from, to) => {
+      state.bindFramebuffer(gl.READ_FRAMEBUFFER, properties.get(from).__webglFramebuffer);
+      state.bindFramebuffer(gl.DRAW_FRAMEBUFFER, properties.get(to).__webglFramebuffer);
+      gl.blitFramebuffer(0, 0, from.width, from.height, 0, 0, from.width, from.height, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+      state.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      state.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+    };
+    const wide = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
+    const differ = new THREE.RawShaderMaterial({
+      glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, uniforms: { a: { value: null }, b: { value: null } },
+      vertexShader: 'in vec3 position; void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      fragmentShader: `precision highp float; precision highp sampler2D; uniform sampler2D a, b; out vec4 count;
+        void main() {
+          int wrong = 0, drawn = 0;
+          for (int i = 0; i < ${TILE * TILE}; i++) {
+            ivec2 p = ivec2(gl_FragCoord.xy) * ${TILE} + ivec2(i % ${TILE}, i / ${TILE});
+            if (any(greaterThanEqual(p, textureSize(a, 0)))) continue;
+            float x = texelFetch(a, p, 0).r, y = texelFetch(b, p, 0).r;
+            if (x != y) wrong++;
+            if (y < 1.0) drawn++;
+          }
+          count = vec4(wrong & 255, wrong >> 8, drawn & 255, drawn >> 8) / 255.0;
+        }`,
+    });
+    const plane = new THREE.Mesh(wide, differ), sheet = new THREE.Scene().add(plane), eye = new THREE.Camera();
+    plane.frustumCulled = false;
+    let mine = null, theirs = null, full = null, tally = null;
+    const compare = () => {
+      const { width: w, height: h } = cache.map;
+      if (mine?.width !== w || mine.height !== h) {
+        for (const t of [mine, theirs, full, tally]) t?.dispose();
+        mine = depths(w, h);
+        theirs = depths(w, h);
+        full = depths(w, h, true);
+        tally = new THREE.WebGLRenderTarget(Math.ceil(w / TILE), Math.ceil(h / TILE));
+      }
+      copy(cache.map, mine);
+      inFull(full);
+      copy(full, theirs);
+      differ.uniforms.a.value = mine.depthTexture;
+      differ.uniforms.b.value = theirs.depthTexture;
+      renderer.setRenderTarget(tally);
+      renderer.render(sheet, eye);
+      const px = new Uint8Array(tally.width * tally.height * 4);
+      renderer.readRenderTargetPixels(tally, 0, 0, tally.width, tally.height, px);
+      renderer.setRenderTarget(null);
+      let wrong = 0, drawn = 0;
+      for (let i = 0; i < px.length; i += 4) { wrong += px[i] + px[i + 1] * 256; drawn += px[i + 2] + px[i + 3] * 256; }
+      return { wrong, drawn: drawn / w / h };
+    };
+    const out = { wrong: [], drawn: 0, map: '', kept: 0, loose: 0, outside: 0, most: 0 };
+    for (let n = 0; n < rounds; n++) {
+      change?.(cache, n);
+      for (let i = 0; i < steps; i++) { scene.tick(scene.time, 33); frame(); }
+      const is = compare();
+      if (is.wrong) out.wrong.push(`${is.wrong} texels the ${n + 1}. time`);
+      out.drawn = is.drawn;
+      out.kept = Math.max(out.kept, cache.stats.kept);
+      out.loose = cache.stats.loose;
+    }
+    for (const t of [mine, theirs, full, tally]) t.dispose();
+    differ.dispose();
+    wide.dispose();
+    out.map = `${cache.map.width}x${cache.map.height}`;
+    // every corner of the islands' rock and of a city, and the four of each cell of ground or bridge, on the map
+    const { G, groundAt, wx, wz } = window.NS3D, cam = sun.shadow.camera, at = new THREE.Vector3();
+    const see = (matrix) => { at.applyMatrix4(matrix).project(cam); const far = Math.max(Math.abs(at.x), Math.abs(at.y), Math.abs(at.z)); out.most = Math.max(out.most, far); if (!(far < 1)) out.outside++; };
+    for (const id of ['terrain', 'city']) document.getElementById(id)?.object3D.traverse((o) => {
+      if (!o.isMesh || o.isInstancedMesh || !(o.castShadow || o.receiveShadow)) return;
+      const p = o.geometry.attributes.position;
+      for (let i = 0; i < p.count; i++) { at.fromBufferAttribute(p, i); see(o.matrixWorld); }
+    });
+    const world = document.getElementById('world').object3D.matrixWorld;
+    for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) if (G.view.terrain[y * 256 + x]) for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+      at.set(wx(x + dx), groundAt(x + 0.5, y + 0.5), wz(y + dy));
+      see(world);
+    }
+    // the page's own frame again: the picture above was of one pixel
+    sm.needsUpdate = true;
+    return out;
+  }, [times, frames, meddle && meddle.toString()]);
+  if (got.wrong.length) throw new Error(`the shadow map from the cache is not the one drawn in full (${where}): ${JSON.stringify(got)}`);
+  if (got.outside) throw new Error(`${got.outside} corners of the ground lie outside the sun's shadow box (${where}): ${JSON.stringify(got)}`);
+  // (a map with nothing on it would pass the comparison)
+  if (!(got.drawn > 0.02)) throw new Error(`hardly anything on the shadow map (${where}): ${JSON.stringify(got)}`);
+  return got;
+}
+
+/** The graphics card drops the page, as it may when its tab is put away, and takes it back: a few frames are drawn anew. */
+async function dropGraphics(page) {
+  await page.evaluate(() => { document.querySelector('a-scene').renderer.forceContextLoss(); });
+  await page.waitForTimeout(500);
+  await page.evaluate(() => { document.querySelector('a-scene').renderer.forceContextRestore(); });
+  await page.waitForFunction(() => { const { renderer } = document.querySelector('a-scene'); return !renderer.getContext().isContextLost() && renderer.info.render.frame > 2; }, null, { timeout: 30000 });
+}
+
+/**
+ * On a table the islands' shadows fall on what is under them: in AR on the real one, else on the
+ * paving round it too. The top of something nine cells tall on every cell of the ground, followed down
+ * the sun's rays to there, must lie in the sun's shadow box, at each of the `zooms`.
+ */
+async function shadowsReach(page, where, zooms = [1]) {
+  for (const zoom of zooms) {
+    const got = await page.evaluate((closer) => {
+      const scene = document.querySelector('a-scene'), xr = scene.systems['ns-xr'], { Vector3 } = AFRAME.THREE, { G, wx, wz, groundAt } = window.NS3D;
+      const cam = document.getElementById('sun').getObject3D('light').shadow.camera, world = document.getElementById('world').object3D, p = new Vector3(), was = xr.zoom;
+      xr.zoom = closer;
+      xr.layout();
+      scene.renderer.shadowMap.needsUpdate = true;
+      scene.renderer.render(scene.object3D, scene.camera);
+      const { catcher, floor } = xr.scenery, under = (catcher.visible ? catcher : floor).getWorldPosition(new Vector3()).y, along = cam.getWorldDirection(new Vector3());
+      const out = { zoom: closer, shadows: 0, lost: 0, most: 0 };
+      for (let i = 0; i < 256 * 256; i++) if (G.view.terrain[i]) {
+        const x = i % 256 + 0.5, y = Math.floor(i / 256) + 0.5;
+        p.set(wx(x), groundAt(x, y) + 9, wz(y)).applyMatrix4(world.matrixWorld);
+        p.addScaledVector(along, (under - p.y) / along.y).project(cam);
+        const far = Math.max(Math.abs(p.x), Math.abs(p.y), Math.abs(p.z));
+        out.shadows++;
+        out.most = Math.max(out.most, far);
+        if (!(far < 1)) out.lost++;
+      }
+      xr.zoom = was;
+      xr.layout();
+      return out;
+    }, zoom);
+    if (!got.shadows || got.lost) throw new Error(`the shadows under the islands end short (${where}): ${JSON.stringify(got)}`);
+  }
+}
 
 const SCENARIOS = {
   /** The opening: a Workshop (with the cursor resting on its new site), a Golem sent to a geyser,
@@ -607,6 +769,59 @@ SCENARIOS.soak = async () => {
 };
 
 /**
+ * The computer in the page's own Worker: a skirmish at Hard on tiered islands, its home two levels
+ * below the player's, played for two minutes of game time; its bridge climbs to the level of the
+ * player's home (sim/heights-ai.ts), and the page has the lift there. The same battle once more, each
+ * move worked out on the page's own thread from the copy of the world a Worker gets, ends in the same
+ * world.
+ */
+SCENARIOS.opponent = async () => {
+  const { page, errors } = await open({ width: 640, height: 420 });
+  await page.selectOption('#skLevel', 'hard');
+  await page.selectOption('#skTiers', 'tiered');
+  await page.fill('#skSeed', '30');
+  await page.click('[data-start="skirmish"]');
+  await page.waitForFunction(() => document.querySelector('#modal h2')?.textContent === 'Skirmish', null, { timeout: 20000 });
+  const play = (onPage) => page.evaluate(async ([own, ticks]) => {
+    const { G, NS, game, stepWorld } = window.NS3D;
+    if (own) {
+      game.start();
+      G.worker.terminate();
+      const memory = NS.createAiMemory(G.options.seed + 2);
+      G.worker = {
+        terminate() {},
+        postMessage({ due, world, options }) {
+          for (const grid of ['terrain', 'owner', 'links', 'wear', 'occupant']) world[grid] = Array.from(world[grid]);
+          G.schedule.deliver(due, options.player, NS.aiMove(NS.World.fromSnapshot(structuredClone(world)).view(), options, memory, () => {}));
+        },
+      };
+    }
+    G.paused = true;
+    const { worker, schedule } = G, deliver = schedule.deliver.bind(schedule), climbs = [];
+    let moves = 0, orders = 0;
+    schedule.deliver = (due, player, commands) => {
+      moves++;
+      orders += commands.length;
+      for (const c of commands) if (c.t === 'dropPiece' && c.level !== undefined) climbs.push([c.x, c.y, c.level]);
+      deliver(due, player, commands);
+    };
+    // a tick waits for the move owed on it, which the Worker sends as a message
+    while (G.world.tick < ticks) if (!stepWorld()) await new Promise((done) => { setTimeout(done, 1); });
+    const homes = [1, 2].map((p) => { const t = G.world.templeOf(p); return G.world.level[t.y * 256 + t.x]; });
+    return { sum: G.world.hash(), moves, orders, climbs: climbs.map((at) => at.join()).join(' '), homes: homes.join(), kept: G.worker === worker, own: worker instanceof Worker };
+  }, [onPage, 1200]);
+  const away = await play(false);
+  await page.waitForFunction(() => window.NS3D.HEIGHTS.lifts.some((l) => l.high === 8), null, { polling: 200, timeout: 15000 })
+    .catch(() => { throw new Error(`no lift up to the level of the player's home: ${JSON.stringify(away)}`); });
+  const here = await play(true);
+  if (!away.own || !away.kept || here.own) throw new Error(`the moves did not come from the Worker, or the second time did: ${JSON.stringify({ away, here })}`);
+  if (away.homes !== '1,-1' || !away.climbs || away.moves < 38) throw new Error(`not the battle meant, or no piece of the computer's bridge asked for a level: ${JSON.stringify(away)}`);
+  if (away.sum !== here.sum || away.orders !== here.orders || away.climbs !== here.climbs) throw new Error(`the Worker's moves are not those the page works out itself: ${JSON.stringify({ away, here })}`);
+  console.log(`  ${away.moves} moves, ${away.orders} orders from the Worker, the same as the page's own; pieces asked for on the upper level: ${away.climbs}`);
+  return errors;
+};
+
+/**
  * A Priest who holds a crystal (sent for a walk while carrying one home) and is sent to a geyser:
  * he banks it at the Temple first and then collects, instead of the order being refused.
  */
@@ -1009,6 +1224,22 @@ SCENARIOS.gallery = async () => {
 SCENARIOS.tiers = async () => {
   const { page, errors } = await open({ width: 1100, height: 700 });
   const shot = async (name) => { if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/${name}.png` }); };
+  // the Settings' playtest settings of fire across levels, from the main menu: Spells reach the
+  // cliff and an islet's shadow is 8 cells a level by default, said to be playtest settings; set to
+  // the cliff stopping them and 6 cells, kept and taken by the next game
+  await page.click('#modal button:has-text("Settings")');
+  await page.waitForSelector('#stSpellShadow');
+  const trial = await page.evaluate(() => ({
+    spell: document.getElementById('stSpellShadow').value, islet: document.getElementById('stIsletShadow').value,
+    choices: [...document.querySelectorAll('#stIsletShadow option')].map((o) => o.value).join(), text: document.getElementById('modalBox').textContent,
+  }));
+  if (trial.spell !== 'off' || trial.islet !== '8' || trial.choices !== '8,6,5' || !/Playtest: Spells/.test(trial.text) || !/playtest settings try out/.test(trial.text)) {
+    throw new Error(`the playtest settings' defaults: ${JSON.stringify({ ...trial, text: trial.text.slice(0, 200) })}`);
+  }
+  await page.selectOption('#stSpellShadow', 'on');
+  await page.selectOption('#stIsletShadow', '6');
+  await page.click('#modal button:has-text("Save")');
+  await page.waitForSelector('#skTheme');
   // a skirmish on tiered islands: Wind against Thunder on six islands
   await page.selectOption('#skTheme', 'wind');
   await page.selectOption('#skEnemy', 'thunder');
@@ -1028,6 +1259,14 @@ SCENARIOS.tiers = async () => {
     return { on: HEIGHTS.on, tiered: G.world.tiered, levels: [...seen].sort(), active: HEIGHTS.active, homes, badge: document.getElementById('levelBadge').textContent };
   });
   if (!start.on || !start.tiered || start.levels.join() !== '-1,0,1' || start.homes.some((l) => l !== 0) || start.active !== 0 || !/level/.test(start.badge)) throw new Error(`not the levels asked for: ${JSON.stringify(start)}`);
+  const taken = await page.evaluate(() => { const w = window.NS3D.G.world; return { spell: w.spellShadow, islet: w.isletShadow, nights: w.nights, share: w.nightShare }; });
+  if (taken.spell !== true || taken.islet !== 6 || !taken.nights || taken.share !== 0.25) throw new Error(`the game did not take the playtest settings, or lost the others: ${JSON.stringify(taken)}`);
+  /** Give the page some time, and then two frames: what shows is worked out as a frame is drawn, and
+   * on a busy machine one can take longer than that time. */
+  const framed = async (ms) => {
+    await page.waitForTimeout(ms);
+    await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+  };
   /** Point at a battlefield point (x, h, z in world cells and height) on the screen; where it is. */
   const pointAt = async (x, h, y) => {
     const at = await page.evaluate(([px, ph, py]) => {
@@ -1036,7 +1275,7 @@ SCENARIOS.tiers = async () => {
       return { x: r.left + (v.x + 1) / 2 * r.width, y: r.top + (1 - v.y) / 2 * r.height };
     }, [x, h, y]);
     await page.mouse.move(at.x, at.y);
-    await page.waitForTimeout(300);
+    await framed(300);
     return at;
   };
   const look = async (x, y, h) => {
@@ -1048,14 +1287,24 @@ SCENARIOS.tiers = async () => {
       rig.tick(performance.now(), 16);
       rig.el.object3D.updateMatrixWorld(true);
     }, [x, y, h]);
-    await page.waitForTimeout(1500);
+    await framed(1500);
   };
   // a bridge piece laid on the level above, as a player lays it: piece 1, E, the pointer near the
   // island's rim, where the piece snaps on, a click
   await page.evaluate(() => { const hand = window.NS3D.G.world.players.get(1).hand; hand.length = 0; for (const piece of [0, 1, 0, 1]) hand.push({ piece, age: 999 }); });
   await page.keyboard.press('1');
+  // with a piece in hand on the middle level, every cliff's shadow shows through the rock: over the
+  // sky about the islands a level up, and none with nothing in hand
+  const band = async () => page.evaluate(() => {
+    const c = document.querySelector('[ns-shadow]').components['ns-shadow'];
+    return { shown: c.planes.map((m) => m.visible), band: [...c.band.counts], dead: [...c.dead.counts], through: c.planes.every((m) => !m.material.depthTest) };
+  });
+  await page.evaluate(() => { const { G } = window.NS3D, t = G.world.templeOf(1); G.hover = { x: t.x, y: t.y }; });
+  await framed(400);
+  const held = await band();
+  if (!held.shown[1] || !(held.band[1] > 0) || !held.through) throw new Error(`no cliff's shadow shown on the middle level with a piece in hand: ${JSON.stringify(held)}`);
   await page.keyboard.press('e');
-  await page.waitForTimeout(300);
+  await framed(300);
   const rim = await page.evaluate(() => {
     const { G, openEnds, HEIGHTS } = window.NS3D, t = G.world.templeOf(1);
     // a stretch of rim that faces open sky, three cells of it out from the ground
@@ -1135,6 +1384,77 @@ SCENARIOS.tiers = async () => {
   const between = ride.seen.filter((s) => s.y > ride.low + 0.5 && s.y < ride.high - 0.5);
   if (!between.length || between.some((s) => s.car === undefined || Math.abs(s.car - s.y) > 0.01)) throw new Error(`no ride drawn on the lift: ${JSON.stringify({ ...ride, seen: ride.seen.slice(0, 6) })}`);
   await page.keyboard.press('Escape');
+  const empty = await band();
+  if (empty.shown.some(Boolean)) throw new Error(`a cliff's shadow shown with nothing in hand or selected: ${JSON.stringify(empty)}`);
+  // fire across levels, on a cliff laid in an empty stretch of sky: an island a level up and from
+  // its foot a bridge on the middle level. A Sun Cannon of the player's on the rim, selected: its
+  // ring on the bridge begins 8 cells out, at the shadow's edge, and the 8 cells under it show red
+  // through the rock. An enemy Golem out on the bridge past the shadow: the gun's aim at it in five
+  // pips under its bar, the fifth lit red before the shell that strays; that shell drawn coming
+  // down 2 cells to the side, over the sky, and falling on into the Storm, with a thud
+  const cliff = await page.evaluate(() => {
+    const { G, NS } = window.NS3D, w = G.world, N = NS.W;
+    G.paused = true;
+    const clear = (x0, y0) => {
+      for (let y = y0 - 3; y < y0 + 23; y++) for (let x = x0 - 3; x < x0 + 43; x++) if (w.terrain[y * N + x] !== 0 || w.occupant[y * N + x]) return false;
+      return true;
+    };
+    let at = null;
+    for (let y0 = 8; y0 < N - 30 && !at; y0 += 2) for (let x0 = 8; x0 < N - 50 && !at; x0 += 2) if (clear(x0, y0)) at = [x0, y0];
+    if (!at) return null;
+    const [x0, y0] = at;
+    const lay = (xa, ya, xb, yb, level, terrain) => {
+      for (let y = ya; y < yb; y++) for (let x = xa; x < xb; x++) { const i = y * N + x; w.terrain[i] = terrain; w.owner[i] = 0; w.links[i] = 0; w.level[i] = level; }
+    };
+    lay(x0, y0, x0 + 10, y0 + 20, 1, 1);
+    lay(x0 + 10, y0 + 9, x0 + 40, y0 + 10, 0, 2);
+    w.invalidateTerrain();
+    const gun = w.spawnBuilding('suncannon', 1, x0 + 7, y0 + 8, 1);
+    gun.rising = 0;
+    const golem = Object.assign(w.spawnTransport('sunwalker', 2, x0 + 20, y0 + 9), { hp: 1e6, hpMax: 1e6 });
+    G.selected = gun.id;
+    return { x0, y0, gun: gun.id, golem: golem.id };
+  });
+  if (!cliff) throw new Error('no stretch of empty sky to lay a cliff in');
+  await framed(600);
+  const sheet = await page.evaluate(({ gun }) => {
+    const { G, reachOf } = window.NS3D, b = G.world.entities.get(gun), below = reachOf(G.world.def(b.type), b.x, b.y, b.facing, b.owner, b).find((s) => s.level === 0);
+    return { cells: below ? [...below.mask.cells.slice(0, 10)].join('') : null };
+  }, cliff);
+  const dead = await band();
+  if (sheet.cells !== '2222222211' || !dead.shown[1] || dead.dead[1] !== 8 || dead.shown[0] || dead.shown[2]) throw new Error(`a gun's ring below and its dead ground: ${JSON.stringify({ sheet, dead })}`);
+  if (process.env.SHOT) {
+    await look(cliff.x0 + 16, cliff.y0 + 9, 4);
+    await shot('tiers-shadow');
+  }
+  const stray = await page.evaluate(async ({ gun, golem }) => {
+    const { G, stepWorld, flushPendingAi } = window.NS3D, w = G.world;
+    const frames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const step = () => { if (!stepWorld()) { flushPendingAi(); stepWorld(); } };
+    const b = w.entities.get(gun), unit = () => document.querySelector('[ns-units]').components['ns-units'].byId.get(gun)?.components['ns-unit'];
+    const effects = document.querySelector('[ns-effects]').components['ns-effects'], sound = document.querySelector('a-scene').systems['ns-sound'];
+    for (let i = 0; i < 200 && !w.shots.some((s) => s.gun.id === gun); i++) step();
+    if (b.target !== golem) return { target: b.target };
+    // four shells down a level: the next strays
+    w.aim.set(gun, 96);
+    await frames();
+    const pips = { ...unit()?.pips?.userData, shown: !!unit()?.pips?.visible };
+    let missed = null, drawn = false;
+    for (let i = 0; i < 400 && (!missed || w.shots.includes(missed)); i++) {
+      step();
+      missed ??= w.shots.find((s) => s.gun.id === gun && s.miss) ?? null;
+      if (missed) {
+        await frames();
+        drawn ||= [...effects.inFlight.values()].some((f) => f.miss);
+      }
+    }
+    await frames();
+    return { target: b.target, pips, missed: missed && { x: missed.x, y: missed.y }, drawn, landed: effects.strays.at(-1), heard: sound.played.includes('thud'), aim: w.aim.get(gun) };
+  }, cliff);
+  const side = stray.missed && Math.abs(stray.missed.y - (cliff.y0 + 9)) === 2 && stray.missed.x === cliff.x0 + 20;
+  if (stray.target !== cliff.golem || !stray.pips.shown || stray.pips.n !== 5 || stray.pips.filled !== 4 || !stray.pips.next || !side || !stray.drawn
+    || !stray.landed?.sky || stray.landed.x !== stray.missed.x || !stray.heard) throw new Error(`a shell fired down a level that strays: ${JSON.stringify({ cliff, stray })}`);
+  await page.evaluate(() => { const { G } = window.NS3D; G.selected = null; G.paused = false; });
   // both sides play for a while, so that bridges reach out between the islands
   await page.evaluate(() => { window.mine = window.NS3D.NS.createAiMemory(31); });
   for (let k = 0; k < 14; k++) {
@@ -1150,7 +1470,7 @@ SCENARIOS.tiers = async () => {
     await page.waitForTimeout(150);
   }
   await page.evaluate(() => { window.NS3D.G.paused = true; });
-  await page.waitForTimeout(1500);
+  await framed(1500);
   // everything stands on its ground: buildings exactly, carriers on the ground under them (or on a lift)
   const stand = await page.evaluate(() => {
     const { G, HEIGHTS, groundAt } = window.NS3D, units = document.querySelector('[ns-units]').components['ns-units'];
@@ -1215,7 +1535,7 @@ SCENARIOS.tiers = async () => {
       await shot(name);
     }
   }
-  console.log(`  levels ${start.levels.join(' ')} (homes on the middle), pieces snapped to the rim on level ${want} and to its end, a ride drawn in ${between.length} frames (a hit on the rider the lift's: ${ride.hit.lift} left), ${stand.lifts} lifts, ${stand.raised} raised units, ${picks.tried - picks.wrong.length}/${picks.tried} picks`);
+  console.log(`  levels ${start.levels.join(' ')} (homes on the middle), the playtest settings taken (Spells stopped by a cliff, an islet's shadow of ${taken.islet}), pieces snapped to the rim on level ${want} and to its end, a ride drawn in ${between.length} frames (a hit on the rider the lift's: ${ride.hit.lift} left), a cliff's shadow over ${held.band[1]} cells of the middle level with a piece in hand, a gun's dead ground of ${dead.dead[1]} cells, a stray shell drawn falling into the Storm and heard, ${stand.lifts} lifts, ${stand.raised} raised units, ${picks.tried - picks.wrong.length}/${picks.tried} picks`);
   return errors;
 };
 
@@ -1408,6 +1728,103 @@ SCENARIOS.skirmish = async () => {
 };
 
 /**
+ * Shadows, on the largest map there is: nine islands on three levels. Under the fog the plants it
+ * hides are not drawn, and those that are stand where they should. In battle the shadow map, most of
+ * it kept in a cache, stays the one three.js would draw; and also when what the cache holds is
+ * hidden, moved, bent or taken away, when a bridge is laid beyond the sun's box (which grows to take
+ * it in), and when the graphics card drops the page and takes it back.
+ */
+SCENARIOS.shadows = async () => {
+  const { page, errors } = await open({ width: 1000, height: 760 });
+  await page.selectOption('#skIslands', '9');
+  await page.selectOption('#skTiers', 'tiered');
+  await page.fill('#skSeed', '5');
+  await page.click('[data-start="skirmish"]');
+  await page.waitForFunction(() => document.querySelector('#modal h2')?.textContent === 'Skirmish', null, { timeout: 20000 });
+  await page.click('#modal button.main');
+  await page.waitForTimeout(800);
+  const plants = () => page.evaluate(() => {
+    const M = new AFRAME.THREE.Matrix4(), out = { all: 0, shown: 0, drawn: 0, astray: 0 };
+    for (const { mesh, items } of Object.values(document.getElementById('decor').components['ns-decor'].meshes)) {
+      const shown = items.filter((it) => !it.hidden);
+      out.all += items.length;
+      out.shown += shown.length;
+      out.drawn += mesh.visible ? mesh.count : 0;
+      shown.forEach((it, n) => { mesh.getMatrixAt(n, M); const e = M.elements; if (n >= mesh.count || Math.hypot(e[12] - it.x, e[14] - it.z) > 0.01 || Math.abs(Math.hypot(e[0], e[1], e[2]) - it.scale) > 0.01) out.astray++; });
+    }
+    return out;
+  });
+  const start = await plants();
+  if (!start.shown || start.shown > start.all / 2 || start.drawn !== start.shown || start.astray) throw new Error(`the plants under the fog: ${JSON.stringify(start)}`);
+  await fastForward(page, 1500);
+  // his Priest set down by the enemy's Temple explores that island: its plants are drawn too
+  await page.evaluate(() => {
+    const { G, NS, stepWorld } = window.NS3D, foe = G.world.templeOf(2);
+    Object.assign(G.world.priestOf(NS.ME), { x: foe.x - 5, y: foe.y + 2, path: [] });
+    stepWorld();
+  });
+  await page.waitForFunction((was) => Object.values(document.getElementById('decor').components['ns-decor'].meshes).reduce((n, { mesh }) => n + (mesh.visible ? mesh.count : 0), 0) > was,
+    start.drawn, { timeout: 30000 }).catch(() => {});
+  const later = await plants();
+  if (!(later.shown > start.shown) || later.drawn !== later.shown || later.astray) throw new Error(`the plants of an island newly explored: ${JSON.stringify(later)}`);
+  const battle = await shadowsTrue(page, 'a battle on nine islands', { times: 6 });
+  if (battle.kept < 40) throw new Error(`hardly anything is kept in the cache: ${JSON.stringify(battle)}`);
+  // the bridges and the lifts are written again all the time: while they stand where they stood, they stay in the cache
+  await shadowsTrue(page, 'the bridges written again where they stand', { times: 3, frames: 16, meddle: (cache, n) => {
+    const { deck, liftPost, liftCar } = document.getElementById('terrain').components['ns-terrain'], { stats } = cache;
+    window.NS3D.G.paused = n < 2;
+    if (n === 0) { cache.forget(); return; }
+    if (![deck, liftPost, liftCar].every((o) => cache.found.find((c) => c.o === o)?.kept)) throw new Error(`the bridges and the lifts are not kept in the cache: ${JSON.stringify(stats)}`);
+    if (n === 1) { cache.before = stats.rebuilt; document.querySelector('a-scene').emit('ns-terrain'); }
+    if (n === 2 && stats.rebuilt !== cache.before) throw new Error(`the bridges have left the cache without moving: ${JSON.stringify(stats)}`);
+  } });
+  // what the cache holds meddled with, one after the other: each time the very next map must be right
+  await shadowsTrue(page, 'what was kept is meddled with', { times: 8, frames: 1, meddle: (cache, n) => {
+    // the plants, and one still part after another of what stands on the islands
+    const decor = document.getElementById('decor').object3D, onUnit = (o) => { while (o && !o.el) o = o.parent; return !!o?.el?.components['ns-unit']; };
+    const part = cache.found.find((c) => c.kept && c.o.parent && onUnit(c.o));
+    if (n < 4 && !part) throw new Error('no part of a unit is kept to meddle with');
+    if (n === 4 && !cache.found.some((c) => c.kept && c.o.parent?.parent === decor)) throw new Error('no plants are kept to meddle with');
+    if (n === 0) part.o.visible = false;
+    if (n === 1) part.o.scale.multiplyScalar(3);
+    if (n === 2) part.o.removeFromParent();
+    if (n === 3) { part.o.geometry = part.o.geometry.clone(); const p = part.o.geometry.attributes.position; for (let i = 0; i < p.count; i++) p.setY(i, p.getY(i) + 2); p.needsUpdate = true; }
+    if (n === 4) decor.position.x = 5;
+    if (n === 5) decor.position.x = 0;
+    if (n === 6) decor.visible = false;
+    if (n === 7) decor.visible = true;
+  } });
+  // a bridge out to the edge of the map: the one that ends furthest beyond the sun's box
+  const reach = () => page.evaluate(() => { const { box } = document.getElementById('sun').components['ns-sun']; return [box.min.x, box.max.x, box.min.y, box.max.y].map(Math.round); });
+  const before = await reach();
+  const beyond = await page.evaluate(() => {
+    const { G, wx, wz, stepWorld } = window.NS3D, w = G.world, N = 256, at = new AFRAME.THREE.Vector3(), cam = document.getElementById('sun').getObject3D('light').shadow.camera;
+    let best = null;
+    for (let y = 1; y < N - 1; y++) for (let x = 1; x < N - 1; x++) if (w.terrain[y * N + x] === 1) for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const n = dx ? (dx > 0 ? N - 2 - x : x - 1) : dy > 0 ? N - 2 - y : y - 1;
+      at.set(wx(x + dx * n), 0, wz(y + dy * n)).project(cam);
+      const far = Math.max(Math.abs(at.x), Math.abs(at.y));
+      if (n > 1 && far > (best?.far ?? 0)) best = { x, y, dx, dy, n, far };
+    }
+    const { x, y, dx, dy, n, far } = best;
+    for (let k = 1; k <= n; k++) { const i = (y + dy * k) * N + x + dx * k; if (w.terrain[i]) continue; w.terrain[i] = 2; w.owner[i] = 1; w.links[i] = dx ? 10 : 5; w.level[i] = w.level[y * N + x]; }
+    w.invalidateTerrain();
+    stepWorld();
+    return far;
+  });
+  if (!(beyond > 1)) throw new Error(`no bridge would leave the sun's box: ${beyond}`);
+  await page.waitForFunction((was) => { const { box } = document.getElementById('sun').components['ns-sun']; return [box.min.x, box.max.x, box.min.y, box.max.y].map(Math.round).join() !== was; },
+    before.join(), { timeout: 30000 }).catch(() => { throw new Error(`the sun's box did not grow: ${before}`); });
+  const after = await reach();
+  if (!(after[1] > before[1] || after[3] > before[3] || after[0] < before[0] || after[2] < before[2])) throw new Error(`the sun's box shrank: ${before} to ${after}`);
+  const wider = await shadowsTrue(page, 'a bridge to the edge of the map');
+  await dropGraphics(page);
+  await shadowsTrue(page, 'the graphics context lost and restored');
+  console.log(`  plants drawn: ${start.drawn} of ${start.all} under the fog, ${later.drawn} later; the shadow map ${battle.map}, ${battle.kept} casters kept and ${battle.loose} drawn each time, the same as drawn in full; so with what was kept hidden, moved, bent, taken away; a bridge to the map's edge took the sun's box from ${before} to ${after} (${wider.map}); and after a lost context`);
+  return errors;
+};
+
+/**
  * The fog of war (src/fog.js): a skirmish begins with only the home island and its shore explored;
  * the enemy's Temple is neither drawn, hovered, clicked nor on the minimap, the dark haze lies over
  * its island, and the trees there are not drawn; his Priest set down beside it explores it: the haze
@@ -1533,6 +1950,10 @@ SCENARIOS.tabletop = async () => {
     throw new Error('a click on the table did not build the Workshop');
   }
 
+  // the shadows on the table's small world, and on the paving round it, from afar and close by
+  await shadowsTrue(page, 'on the table');
+  await shadowsReach(page, 'on the paving round the table', [1, 0.5, 4]);
+
   // a headset with two controllers, as far as the game sees them
   const vr = await page.evaluate(() => {
     const scene = document.querySelector('a-scene'), xr = scene.systems['ns-xr'], T = AFRAME.THREE, { G, NS, origin } = window.NS3D;
@@ -1600,6 +2021,8 @@ SCENARIOS.tabletop = async () => {
   const bad = Object.entries({ ...vr, golem: golems > 0 }).filter(([k, v]) => v === false && k !== 'rig');
   if (vr.mode !== 'vr' || vr.rig) throw new Error(`not in VR: ${JSON.stringify(vr)}`);
   if (bad.length) throw new Error(`in VR, these failed: ${bad.map(([k]) => k).join(', ')} (${JSON.stringify(vr)})`);
+  // and on the table turned about and brought closer, again and again (the sun turns with it)
+  await shadowsTrue(page, 'the table turned', { times: 3, frames: 1, meddle: () => { const xr = document.querySelector('a-scene').systems['ns-xr']; xr.yaw += 0.3; xr.zoom *= 1.1; xr.layout(); } });
   // and out again: the screen's view back
   const back = await page.evaluate(() => {
     const scene = document.querySelector('a-scene'), xr = scene.systems['ns-xr'];
@@ -1764,6 +2187,9 @@ SCENARIOS.dungeon = async () => {
     return { below: G.world.below.has(p.id), inside: dungeon.inside, table: document.getElementById('table').object3D.visible, root: dungeon.root.visible, info: document.getElementById('fpInfo').textContent };
   });
   if (!down.below || !down.inside || down.table || !down.root) throw new Error(`not down in the dungeon: ${JSON.stringify(down)}`);
+  // the graphics card drops the page while he stands still (nothing is lit by his light until it has
+  // its shadows again: WebGL refuses to draw it, and open() counts that as an error)
+  await dropGraphics(page);
   // nothing of the cave in his way, nor through his eyes, in this dungeon and twelve more dug and
   // dressed for the purpose: no stone, crystal, root or column, from his shins to over his head,
   // reaches into the floor or the pits he can be over (more than a hair: ns-dungeon.js, CLEAR).
@@ -2084,7 +2510,10 @@ SCENARIOS.combahee = async () => {
   await page.evaluate(({ swallow }) => { window.NS3D.G.selected = swallow; }, ships);
   await page.waitForSelector('#sel button[data-sel="horn"]:not([disabled])', { timeout: 20000 });
   await page.click('#sel button[data-sel="horn"]');
-  await page.waitForFunction(() => window.NS3D.G.world.raid.families.length > 0, null, { timeout: 20000 });
+  // (the first estate called watches the ship for eight seconds of the game before anyone sets out,
+  // and on a busy machine the game runs far behind the clock)
+  await fastForward(page, 90);
+  if (!(await page.evaluate(() => window.NS3D.G.world.raid.families.length))) throw new Error('no family set out at the horn');
   await fastForward(page, 60);
   await page.waitForFunction(() => document.getElementById('raid').components['ns-raid'].bodies.count > 0, null, { timeout: 30000 });
   // the first estate watched the strange ship warily at first; the volunteers went up, and the warden ran
@@ -2152,6 +2581,7 @@ SCENARIOS.combahee = async () => {
   await fastForward(page, 40);
   await page.evaluate(() => { const [x, y] = window.NS3D.G.world.raid.bridge.cells[0]; document.getElementById('camera').components['orbit-rig'].focus(window.NS3D.wx(x), window.NS3D.wz(y), 14); });
   await page.waitForFunction(() => document.getElementById('raid').components['ns-raid'].flames.count > 0, null, { timeout: 30000 });
+  await shadowsTrue(page, 'the raid, the bridge on fire');
   await page.waitForTimeout(1500);
   await shot('combahee-fire');
   await fastForward(page, 200);
@@ -2258,6 +2688,7 @@ SCENARIOS.cities = async () => {
     .catch(() => { throw new Error('the lamps not lit at night'); });
   const night = await page.evaluate(() => [...document.querySelectorAll('#logList li')].some((li) => /Night falls over Concord/.test(li.textContent)));
   if (!night) throw new Error('the nightfall over Concord not told');
+  await shadowsTrue(page, 'Concord');
   // Altamar: three levels, the lifts drawn, and ridden up to the domed hall
   const altamar = await enter('altamar', 'Altamar', 6);
   const lifts = await page.evaluate(() => ({ tiered: window.NS3D.G.world.tiered, posts: document.getElementById('terrain').components['ns-terrain'].liftPost.count }));
@@ -2268,6 +2699,11 @@ SCENARIOS.cities = async () => {
   await page.waitForFunction(() => document.querySelectorAll('#goalList li.done').length >= 2, null, { timeout: 10000 }).catch(() => {});
   const up = await where();
   if (up.level !== 1 || up.y !== 99 || up.done < 2) throw new Error(`ridden up to the domed hall: ${JSON.stringify(up)}`);
+  await shadowsTrue(page, 'Altamar');
+  // in AR its shadows fall on a real table, far under its highest level
+  await page.evaluate(() => { document.querySelector('a-scene').systems['ns-xr'].setMode('ar'); });
+  await shadowsReach(page, 'Altamar on a table in AR');
+  await page.evaluate(() => { document.querySelector('a-scene').systems['ns-xr'].setMode(null); });
   console.log(`  Concord: ${concord.meshes} meshes, ${concord.folk} townsfolk; walked ${seen.at(-1).x - from.x} cells east through his eyes; the Sun market ticked; the lamps lit at night. Altamar: ${altamar.meshes} meshes, ${lifts.posts / 4} lifts, ridden up to the domed hall`);
   return errors;
 };
@@ -2393,9 +2829,12 @@ SCENARIOS.td = async () => {
   }, null, { timeout: 5000 })
     .catch(async () => { throw new Error(`the Temple Guard drawn: ${JSON.stringify(await page.evaluate(drawnGuard))}`); });
   const guard = await page.evaluate(drawnGuard);
+  await shadowsTrue(page, 'a wave on the road');
   // a press on the bar as it is drawn anew between press and release (his life changing) still
-  // calls the act: the bar is patched, its buttons kept
-  await page.evaluate(() => { window.NS3D.G.world.td.hero.cooldown.rally = 0; window.NS3D.game.hud.renderGoal(); });
+  // calls the act: the bar is patched, its buttons kept. The battle stands still for it: as a wave's
+  // last walker comes, the bar's longer text takes a second line and its buttons shift, on a slow
+  // machine between the look at where one is and the press on it
+  await page.evaluate(() => { const { G, game } = window.NS3D; G.paused = true; G.world.td.hero.cooldown.rally = 0; game.hud.renderGoal(); });
   await page.waitForSelector('#tdBar [data-hero="rally"]:not([disabled])', { timeout: 5000 });
   const rallyAt = await page.evaluate(() => { const r = document.querySelector('#tdBar [data-hero="rally"]').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
   await page.mouse.move(rallyAt.x, rallyAt.y);
@@ -2407,6 +2846,7 @@ SCENARIOS.td = async () => {
     return bar.dataset.sig !== was;
   });
   await page.mouse.up();
+  await page.evaluate(() => { window.NS3D.G.paused = false; });
   await page.waitForFunction(() => window.NS3D.G.world.td.hero.cooldown.rally > 0, null, { timeout: 5000 })
     .catch(() => { throw new Error(`a press on the Rally lost as the bar was drawn anew (drawn anew: ${redrawn})`); });
   if (!redrawn) throw new Error('the bar was not drawn anew between the press and its release');
@@ -2467,8 +2907,8 @@ SCENARIOS.td = async () => {
  */
 const SECONDS = {
   tiers: 74, fog: 58, dungeon: 54, ritual: 53, cities: 53, combahee: 47, td: 35, night: 33, soak: 32,
-  endgame: 26, airship: 25, group: 25, models: 24, dragon: 21, spells: 21, carrier: 20, gather: 19,
-  skirmish: 18, autocollect: 16, firstperson: 16, levels: 15, tabletop: 12, opening: 11, captive: 11,
+  endgame: 26, airship: 25, group: 25, models: 24, dragon: 21, spells: 21, carrier: 20, opponent: 20, gather: 19,
+  skirmish: 18, shadows: 30, autocollect: 16, firstperson: 16, levels: 15, tabletop: 12, opening: 11, captive: 11,
   refuse: 10, gallery: 0,
 };
 
