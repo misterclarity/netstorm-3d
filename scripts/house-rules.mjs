@@ -2143,6 +2143,100 @@ CHANGES.push({
   ], 'snapshot');`,
 });
 
+// The open sky as it is at each move (a fix, at every difficulty, for level islands). netstorm-web's
+// opponent heads its bridges only for sky a bridge can still come to, the largest stretch there is, and
+// keeps its map of that sky (`openSky` in ai.ts) until the world counts a change to its ground
+// (`terrainRevision`). But its worker gets a new copy of the world for each move, and a new copy starts
+// that count at 0: it planned a whole match on the sky of its first move, headed for places its own
+// bridges had closed off since, and at Hard laid over a third of its pieces only to empty its hand. Now
+// the map is kept for the world object it was made of as well, and each move reads the world through one
+// of its own (`withBuildingsCached`): each move makes its own map, in the worker or not.
+//
+// A bay its own bridge has closed off is no part of that stretch, though its ground still leads there
+// (`reachField`, by which it picks a geyser). On the new map alone it laid bridge round such a bay from
+// outside for a geyser in it, a quarter of its pieces at Hard. So it heads its bridges for the bay as
+// well. Its siege then still had no place left in the open an eighth of the time against an opponent who
+// builds back, so it takes one in a bay once there is none in the open.
+//
+// On tiered islands bridges close no sky off for it (`unbridged` in ai/heights.ts), so it plays there as
+// it always has: at its first move there were none. (One rare difference: a geyser that springs up later
+// lies on an islet that was still sky to the old map, which matters only against the end of its own
+// bridge.) At Hard, on 24 maps from both seats, a side with the new map there won 4 matches against one
+// without and lost 11, with 33 undecided.
+CHANGES.push({
+  file: 'ai.ts',
+  why: 'the open sky is that of the world the computer is given',
+  was: `  openRevision: -1,`,
+  now: `  openRevision: -1,
+  /** (netstorm-3d) And the world it was found in: a new object at each move (withBuildingsCached). */
+  openWorld: null as WorldView | null,`,
+}, {
+  file: 'ai.ts',
+  why: 'the open sky is that of the world the computer is given',
+  was: `  if (scratch.openRevision === world.terrainRevision) {`,
+  now: `  if (scratch.openWorld === world && scratch.openRevision === world.terrainRevision) {`,
+}, {
+  file: 'ai.ts',
+  why: 'the open sky is that of the world the computer is given',
+  was: `  scratch.openRevision = world.terrainRevision;`,
+  now: `  scratch.openWorld = world;
+  scratch.openRevision = world.terrainRevision;`,
+}, {
+  file: 'ai.ts',
+  why: 'a bay its own ground borders on is sky a bridge can still come to',
+  was: `          && open[world.at(x, y)] === 1
+        ) {`,
+  now: `          // (netstorm-3d) or on level islands a bay its own ground borders on (reachField, as when it picks a geyser)
+          && (open[world.at(x, y)] === 1 || (!move.heights.on && scratch.reach[world.at(x, y)]! >= 0))
+        ) {`,
+}, {
+  file: 'ai.ts',
+  why: 'a siege with no place left in the open takes one in a bay its own ground borders on',
+  was: `    && (open[world.at(x, y)] === 1 || besideOwn(x, y));
+`,
+  now: `    && (open[world.at(x, y)] === 1 || besideOwn(x, y));
+  /** (netstorm-3d) Sky its own ground borders on, in a bay or not: a place in a bay comes after every one
+   * in the open, and is weighed anew at each move. */
+  const inBay = (x: number, y: number): boolean => !heights.on && (reach?.[world.at(x, y)] ?? -1) >= 0;
+`,
+}, {
+  file: 'ai.ts',
+  why: 'a siege with no place left in the open takes one in a bay its own ground borders on',
+  was: `    if (!world.inside(x, y) || !reachable(x, y) || memory?.badSieges.has(world.at(x, y))) {
+      return;
+    }
+`,
+  now: `    const bay = world.inside(x, y) && !reachable(x, y);
+
+    if (!world.inside(x, y) || (bay && !inBay(x, y)) || memory?.badSieges.has(world.at(x, y))) {
+      return;
+    }
+`,
+}, {
+  file: 'ai.ts',
+  why: 'a siege with no place left in the open takes one in a bay its own ground borders on',
+  was: `    const notch = !(world.inside(x + dx, y + dy) && reachable(x + dx, y + dy));
+`,
+  now: `    const notch = !(world.inside(x + dx, y + dy) && (reachable(x + dx, y + dy) || (bay && inBay(x + dx, y + dy))));
+`,
+}, {
+  file: 'ai.ts',
+  why: 'a siege with no place left in the open takes one in a bay its own ground borders on',
+  was: `    const far = (beside ? 0 : way) + drift + (notch ? W + H : 0);
+`,
+  now: `    const far = (beside ? 0 : way) + drift + (notch ? W + H : 0) + (bay ? W * H : 0);
+`,
+}, {
+  file: 'ai.ts',
+  why: 'on tiered islands bridges close no sky off',
+  was: `  const open = openSky(world);
+
+  for (`,
+  now: `  const open = openSky(move.heights.unbridged ?? world);
+
+  for (`,
+});
+
 // Walking by hand, cover, and lifts that stand as buildings (netstorm-3d).
 //
 // Walking by hand: a Priest taken over in first person (src/systems/ns-fp.js) is walked by
@@ -5397,7 +5491,8 @@ import { heightsOf, type Heights } from './ai/heights.js';`,
   const fires = (x: number, y: number): boolean => !heights.on
     || chosen.some((def) => slotAt(def, x, y, sky, (gun, ax, ay) => reaches(gun, ax, ay, templeMark, heights) !== false
       && nearRect({ x, y }, templeMark) < heights.rangeAt(gun, ax, ay, templeMark)));
-  const open = openSky(world);
+  // nor do bridges close sky off there, for the siege or for a bridge (skyField)
+  const open = openSky(heights.unbridged ?? world);
   const x1 = temple.x + temple.fx - 1;`,
 }, {
   file: 'ai.ts',

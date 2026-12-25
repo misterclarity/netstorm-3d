@@ -657,7 +657,20 @@ carrier lost every minute and a half on both sides for fifteen minutes); and a g
 Energy at a bridge head that already has some gets
 one more Generator there, up to three (this game's Energy counts icons, and the opponent only ever
 laid a Generator where there was no Energy at all: Normal stood six cells from an idle enemy's
-Temple for four minutes with 1500 Storm Power). `npm run check` checks the carriers in wait. A Priest sent to a geyser works that one
+Temple for four minutes with 1500 Storm Power). At every difficulty, on level islands, **it plans
+its bridges on the sky as it is at each move**: netstorm-web's opponent keeps its map of the sky a
+bridge can still come to until the world counts a change to its ground, and the new copy of the world
+its worker gets for each move has never counted one, so it planned a whole match on the sky of its
+first move, headed for places its own bridges had closed off since (at Hard, against an idle player,
+over a third of its pieces were laid only to empty its hand; now it is one in 16, and it wins in 16.4
+minutes on average, where it took 19.7, a match not won in 30 minutes counted as 30). A bay its own
+bridge has closed off is not lost to it while its ground borders on it: for a geyser there it lays its
+bridge in, and its siege goes there once it has no place left in the open. On tiered islands bridges
+close no sky off for it, and it plays as it did (at Hard, a side with the new map there won 4 matches
+against one without and lost 11, with 33 undecided). `npm run check` checks the carriers in wait, that a
+siege on level islands turns from a place walled off since its last move, and takes one in a bay when
+there is no other, that a siege on tiered islands keeps its place, and that its bridge goes on into a
+bay for a geyser. A Priest sent to a geyser works that one
 alone: when it is spent he stops and waits for orders, where netstorm-web walks him on to the
 geyser nearest his Temple, which can take him to the front. Golems and air ships still move on.
 **On tiered islands it reckons fire across levels** as the rules fire (`sim/heights-ai.ts`, laid in

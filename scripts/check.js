@@ -148,6 +148,123 @@ for (const [level, want] of [['hard', true], ['easy', false]]) {
 }
 console.log('waiting: at Hard carriers wait by a wounded enemy Priest, at Easy none');
 
+/** Closes off the sky about a point with a side's bridge: a ring so many cells from it, and the
+ * shortest way there through the sky from its own ground, on the level of its home. Bits of the ring
+ * that islands cut off from the rest are left out: to the computer they would be ground to join.
+ * `lay` lays a cell of it, bridge if nothing else is said; `within` is a point of the sky closed off,
+ * where `to` itself lies on an island. The cells of that sky are returned. */
+function closeOff(w, to, far, side, lay = (i) => { w.terrain[i] = 2; }, within = to) {
+  const sky = (i) => w.terrain[i] === 0, ring = new Set(), from = new Map();
+  const about = (i) => NS.DIRS.map(([dx, dy]) => [(i % NS.W) + dx, ((i / NS.W) | 0) + dy]).filter(([x, y]) => w.inside(x, y)).map(([x, y]) => w.at(x, y));
+  for (let d = -far; d <= far; d++) for (const s of [-far, far]) for (const [x, y] of [[to.x + d, to.y + s], [to.x + s, to.y + d]]) if (w.inside(x, y) && sky(w.at(x, y))) ring.add(w.at(x, y));
+  for (let i = 0; i < w.owner.length; i++) if (w.owner[i] === side && w.terrain[i] === 1) from.set(i, null);
+  let end = null;
+  for (const i of from.keys()) {
+    if (ring.has(i)) { end = i; break; }
+    for (const j of about(i)) if (sky(j) && !from.has(j)) from.set(j, i);
+  }
+  const laid = new Set([end]);
+  for (const i of laid) for (const j of about(i)) if (ring.has(j)) laid.add(j);
+  for (let i = from.get(end); sky(i); i = from.get(i)) laid.add(i);
+  const home = w.templeOf(side), level = w.level?.[w.at(home.x, home.y)] ?? 0;
+  for (const i of laid) { lay(i); w.owner[i] = side; if (w.level) w.level[i] = level; }
+  w.invalidateTerrain();
+  const bay = new Set();
+  for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) if (sky(w.at(within.x + dx, within.y + dy))) bay.add(w.at(within.x + dx, within.y + dy));
+  for (const i of bay) for (const j of about(i)) if (sky(j)) bay.add(j);
+  if (!bay.size || bay.size > (2 * far - 1) ** 2) fail(`a ring ${far} cells about ${to.x},${to.y} leaves the sky there open: ${bay.size} cells`);
+  return bay;
+}
+
+// The computer plans each move on the sky as it is then (scripts/house-rules.mjs), here on a new copy
+// of the world each time, as its worker does (on the live world the old fault does not show): with a
+// ring of bridge laid between two moves about the point its siege is headed for, it turns to another,
+// out in the largest stretch of sky, where a bridge can still come.
+{
+  const turns = [];
+  for (const seed of [1, 2, 3, 4]) {
+    const w = NS.createMatchWorld(defs, DATA.maps, DATA.missions, { ...NS.DEFAULT_OPTIONS, lang: 'en', mode: 'skirmish', opponent: 'ai', theme: 'wind', enemyTheme: 'rain', islands: 4, difficulty: 'hard', storm: 2000, seed, spells: 'none' }, { known: [], altarLevel: 1 });
+    const mind = NS.createAiMemory(seed + 2);
+    const siege = () => {
+      const raw = structuredClone(w.handoff());
+      for (const g of ['terrain', 'owner', 'links', 'wear', 'occupant']) raw[g] = Array.from(raw[g]);
+      NS.aiMove(NS.World.fromSnapshot(raw).view(), { player: 2, difficulty: 'hard' }, mind, () => {});
+      return mind.siege && { ...mind.siege };
+    };
+    // the stretch of sky about a point
+    const stretch = ({ x, y }) => {
+      const seen = new Set([w.at(x, y)]);
+      for (const i of seen) for (const [dx, dy] of NS.DIRS) {
+        const nx = (i % NS.W) + dx, ny = ((i / NS.W) | 0) + dy;
+        if (w.inside(nx, ny) && w.terrain[w.at(nx, ny)] === 0) seen.add(w.at(nx, ny));
+      }
+      return seen;
+    };
+    const first = siege();
+    if (!first) fail(`the computer's siege is headed nowhere at its first move (map ${seed})`);
+    const ring = [];
+    for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
+      const i = w.at(first.x + dx, first.y + dy);
+      if (Math.max(Math.abs(dx), Math.abs(dy)) === 3 && w.terrain[i] === 0) ring.push(i);
+    }
+    const wide = stretch(first).size;
+    for (const i of ring) { w.terrain[i] = 2; w.owner[i] = NS.ME; }
+    w.invalidateTerrain();
+    const then = siege(), pocket = stretch(first).size, out = then ? stretch(then).size : 0;
+    turns.push({ seed, first: `${first.x},${first.y}`, then: then && `${then.x},${then.y}`, wide, pocket, out });
+  }
+  if (turns.some((t) => t.pocket > 25 || t.out < t.wide / 2)) fail(`the computer's siege once the sky about its point is walled off: ${JSON.stringify(turns)}`);
+  console.log(`the sky: walled off from the point its siege is headed for, the computer turns to another (${turns.map((t) => `${t.first} → ${t.then}`).join('; ')})`);
+}
+
+// But sky its own bridge has closed off is not lost to it, as its ground leads there: with a ring of
+// its own bridge about the geyser nearest its home, joined to its island, its next piece goes in, not
+// round the ring outside, on level islands and on tiered ones. Easy lays one piece a move, toward that
+// geyser.
+{
+  const laid = [];
+  for (const tiered of [false, true]) for (const seed of [2, 4, 5, 6]) {
+    const w = NS.createMatchWorld(defs, DATA.maps, DATA.missions, { ...NS.DEFAULT_OPTIONS, lang: 'en', mode: 'skirmish', opponent: 'ai', theme: 'wind', enemyTheme: 'rain', islands: 4, difficulty: 'easy', storm: 2000, seed, spells: 'none' }, { known: [], altarLevel: 1 });
+    w.tiered = tiered;
+    for (let i = 0; i < 300; i++) w.step([]); // until its pieces can be laid
+    const home = w.templeOf(2), far = (g) => Math.hypot(g.x - home.x, g.y - home.y);
+    const goal = [...w.entities.values()].filter((e) => e.kind === 'geyser' && !w.owner[w.at(e.x, e.y)]).sort((a, b) => far(a) - far(b))[0];
+    closeOff(w, goal, 9, 2);
+    const pieces = NS.aiMove(w.view(), { player: 2, difficulty: 'easy' }, NS.createAiMemory(seed + 2), () => {}).filter((c) => c.t === 'dropPiece');
+    const cells = pieces.flatMap((c) => NS.rotatePiece(NS.PIECES[w.players.get(2).hand[c.hand].piece], c.rot).map(([dx, dy]) => Math.max(Math.abs(c.x + dx - goal.x), Math.abs(c.y + dy - goal.y))));
+    laid.push({ tiered, seed, geyser: `${goal.x},${goal.y}`, pieces: pieces.map((c) => `${c.x},${c.y}`), in: pieces.length === 1 && cells.every((d) => d < 9) });
+  }
+  if (laid.some((l) => !l.in)) fail(`the computer's next piece toward a geyser its own bridge has closed in: ${JSON.stringify(laid)}`);
+  console.log('the sky: into a bay of its own bridge about a geyser the computer goes on laying it, on level islands and on tiered ones');
+}
+
+// Its siege goes into such a bay as well, but only for want of a place in the open: with a ring of its
+// own bridge about the point it is headed for, it turns to one outside; with a ring about the enemy's
+// Temple, farther out than its guns reach, no place to fire at it from is left in the open, and it takes
+// one inside.
+{
+  const sieges = [];
+  for (const seed of [1, 3, 4, 5]) {
+    const setUp = () => NS.createMatchWorld(defs, DATA.maps, DATA.missions, { ...NS.DEFAULT_OPTIONS, lang: 'en', mode: 'skirmish', opponent: 'ai', theme: 'wind', enemyTheme: 'rain', islands: 4, difficulty: 'hard', storm: 2000, seed, spells: 'none' }, { known: [], altarLevel: 1 });
+    const siege = (w, known = {}) => {
+      const mind = Object.assign(NS.createAiMemory(seed + 2), known);
+      NS.aiMove(w.view(), { player: 2, difficulty: 'hard' }, mind, () => {});
+      return mind.siege;
+    };
+    const point = (p) => p && `${p.x},${p.y}`;
+    // a cell beside its own bridge takes a gun at once, wherever it lies: those are struck off here
+    const one = setUp(), first = siege(one), small = closeOff(one, first, 5, 2);
+    const beside = [...small].filter((i) => NS.DIRS.some(([dx, dy]) => one.owner[i + dy * NS.W + dx] === 2));
+    const out = siege(one, { siege: { ...first }, badSieges: new Set(beside) });
+    const all = setUp(), t = all.templeOf(NS.ME), temple = { x: t.x + (t.fx >> 1), y: t.y + (t.fy >> 1) };
+    const far = 8 + Math.max(...[...all.players.get(2).tech].map((id) => all.def(id)).filter((def) => def?.dps > 0 && def.group === 'cannon').map((def) => def.range));
+    const bay = closeOff(all, temple, far, 2, undefined, first), then = siege(all);
+    sieges.push({ seed, first: point(first), out: point(out), outside: out !== null && !small.has(one.at(out.x, out.y)), then: point(then), inside: then !== null && bay.has(all.at(then.x, then.y)) });
+  }
+  if (sieges.some((s) => !s.outside || !s.inside)) fail(`the computer's siege with its point, or every place for it, in a bay of its own bridge: ${JSON.stringify(sieges)}`);
+  console.log(`the sky: its point closed off by its own bridge, the computer's siege turns to one in the open (${sieges.map((s) => `${s.first} → ${s.out}`).join('; ')}); with none left there, to one in the bay (${sieges.map((s) => s.then).join('; ')})`);
+}
+
 // The HUD's account of Energy (src/energy.js) agrees with the rules everywhere: for every unit
 // that needs Energy, at every site where the rules have nothing else against it, `ok` is whether
 // the rules build it. Its own module reads A-Frame's THREE as it loads; a stand-in will do here.
@@ -1219,8 +1336,6 @@ console.log(`energy: ${sites} sites agree with the rules, ${short} of them short
     };
     isle(2, own);
     isle(NS.ME, foe);
-    // the opponent keeps its map of the open sky by the terrain's revision: each map here has its own
-    w.terrainRevision += 1000 * openings.length;
     // the point of the siege after a move, headed for another before it or for none
     const siege = (tiered, headed = null) => {
       const mind = Object.assign(NS.createAiMemory(seed + 2), { siege: headed });
@@ -1260,7 +1375,24 @@ console.log(`energy: ${sites} sites agree with the rules, ${short} of them short
       cell(0, 0, 0);
       return then?.x === point.x && then.y === point.y;
     };
-    const got = { seed, own, foe, above: fires(point, high), below: fires(point, own), level: fires(level, high), turned: fires(turned, high), farther: off >= reach, keeps: [keeps(high), keeps(own)] };
+    // whether it keeps the point once the sky about it is closed off, by whoever's bridge, of
+    // whatever kind, or by units' islets (one unit stands for them all)
+    const stays = () => point !== null && [2, NS.ME].every((side, n) => {
+      const kind = [2, 3, 4, 1][(openings.length + n) % 4], was = [w.terrain, w.owner, w.level, w.occupant].map((grid) => grid.slice());
+      let unit = null;
+      closeOff(w, point, 6, side, (i) => {
+        w.terrain[i] = kind;
+        if (kind !== 1) return;
+        unit ??= Object.assign(w.spawnBuilding('windarcher', side, i % NS.W, (i / NS.W) | 0, 1), { rising: 0, islet: true });
+        w.occupant[i] = unit.id;
+      });
+      const then = siege(true, { ...point });
+      [w.terrain, w.owner, w.level, w.occupant].forEach((grid, k) => grid.set(was[k]));
+      if (unit) w.entities.delete(unit.id);
+      w.invalidateTerrain();
+      return then?.x === point.x && then.y === point.y;
+    });
+    const got = { seed, own, foe, stays: stays(), above: fires(point, high), below: fires(point, own), level: fires(level, high), turned: fires(turned, high), farther: off >= reach, keeps: [keeps(high), keeps(own)] };
     // the levels its own move asks for, once its pieces can be laid and with the Storm Power to push:
     // the first piece goes toward the enemy, the others toward geysers
     playFor(w, 13);
@@ -1274,6 +1406,7 @@ console.log(`energy: ${sites} sites agree with the rules, ${short} of them short
   };
   for (const seed of [1, 2, 10]) for (const [own, foe] of [[0, 1], [-1, 0], [-1, 1], [0, 0], [1, 0]]) openings.push(opening(seed, own, foe));
   if (!openings.some((o) => !o.below && o.keeps[0]) || openings.some((o) => !o.below && o.keeps[1])) fail(`the point the computer's siege keeps: ${JSON.stringify(openings)}`);
+  if (openings.some((o) => !o.stays)) fail(`the computer's siege on tiered islands once the sky about its point is closed off: ${JSON.stringify(openings)}`);
   const climbs = (o, asked) => new RegExp(`^${o.foe > o.own ? o.foe : 'none'}(,none)+$`).test(asked);
   if (openings.some((o) => !o.above || !o.turned || !climbs(o, o.asked) || !climbs(o, o.fallen)) || !openings.some((o) => o.foe > o.own && !o.below) || openings.every((o) => o.level)
     || openings.some((o) => o.farther && o.foe >= o.own) || !openings.some((o) => o.farther)) fail(`the computer's siege of a Temple across levels: ${JSON.stringify(openings)}`);

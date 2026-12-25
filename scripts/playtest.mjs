@@ -2665,7 +2665,8 @@ SCENARIOS.cities = async () => {
   const from = await where();
   const seen = [];
   await page.keyboard.down('w');
-  for (let i = 0; i < 12; i++) { await page.waitForTimeout(250); seen.push(await where()); }
+  // for three seconds, and on a slow machine for up to twenty, until he is two cells on
+  for (let i = 0; i < 80 && (i < 12 || seen.at(-1).x < from.x + 2); i++) { await page.waitForTimeout(250); seen.push(await where()); }
   await page.keyboard.up('w');
   const line = await page.evaluate(() => document.getElementById('fpInfo')?.textContent ?? '');
   if (seen.at(-1).x <= from.x || seen.some((c) => c.blocked) || !/Next: /.test(line) || /build/.test(line)) throw new Error(`walked east through his eyes: ${JSON.stringify({ from, to: seen.at(-1), line })}`);
@@ -2674,16 +2675,19 @@ SCENARIOS.cities = async () => {
   // stop that a slow machine sends late takes the place of the walk
   await page.waitForFunction(() => !window.NS3D.G.fp?.active, null, { timeout: 10000 });
   await page.waitForTimeout(800);
-  // to the Sun quarter's market: ticked
-  for (let tries = 0; tries < 2; tries++) {
+  // to the Sun quarter's market: ticked (when the goal list is next drawn, not at once)
+  for (let tries = 0; ; tries++) {
     await page.evaluate(() => window.NS3D.submit({ t: 'movePriest', x: 165, y: 127 }));
     await fastForward(page, 600);
-    if ((await where()).done === 1) break;
+    if (await page.waitForFunction(() => document.querySelectorAll('#goalList li.done').length === 1, null, { timeout: 10000 }).then(() => true, () => false)) break;
+    if (tries) throw new Error(`the Sun quarter's market, reached: ${JSON.stringify(await where())}`);
   }
-  await page.waitForFunction(() => document.querySelectorAll('#goalList li.done').length === 1, null, { timeout: 10000 })
-    .catch(async () => { throw new Error(`the Sun quarter's market, reached: ${JSON.stringify(await where())}`); });
-  // the night: the lamps lit, and told of
-  await page.evaluate(() => { window.NS3D.G.world.tick += 100 * window.NS3D.NS.TPS; });
+  // the night: the lamps lit, and told of. Gone to by the clock, half a minute into it: a fixed time
+  // on from here is the next morning, if he had to be sent twice
+  await page.evaluate(() => {
+    const { G, NS } = window.NS3D, w = G.world, cycle = NS.DAY_SECONDS + NS.NIGHT_SECONDS;
+    w.tick += Math.round(((NS.DAY_SECONDS + 30 - (w.clockSeconds() % cycle) + cycle) % cycle) * NS.TPS);
+  });
   await page.waitForFunction(() => document.getElementById('city').components['ns-city'].lamps.material.opacity > 0.5, null, { timeout: 15000 })
     .catch(() => { throw new Error('the lamps not lit at night'); });
   const night = await page.evaluate(() => [...document.querySelectorAll('#logList li')].some((li) => /Night falls over Concord/.test(li.textContent)));
@@ -2745,6 +2749,8 @@ SCENARIOS.td = async () => {
   await page.waitForFunction(() => document.querySelector('#modal h2')?.textContent.includes('Mossbridge'), null, { timeout: 30000 });
   await page.click('#modal button.main');
   await page.waitForTimeout(1500);
+  // (its bar comes as the battle's first frame is drawn, and on a busy machine that can take longer)
+  await page.waitForFunction(() => document.getElementById('tdBar')?.hidden === false, null, { timeout: 20000 }).catch(() => {});
   const drawn = await page.evaluate(() => {
     const c = document.getElementById('td').components['ns-td'];
     return { frames: c.frames.length, gates: c.gates.length, bar: !document.getElementById('tdBar').hidden, bottom: document.getElementById('bar').style.display, goal: document.getElementById('goal').hidden, fog: window.NS3D.FOG.on };
@@ -2856,8 +2862,12 @@ SCENARIOS.td = async () => {
     .catch(() => { throw new Error('How to play in a battle is not the battle\'s own'); });
   await page.click('#modal button.main');
   await page.waitForFunction(() => !window.NS3D.G.paused, null, { timeout: 5000 });
-  const bar = await page.evaluate(() => document.querySelector('#tdBar .td-hero-bar')?.textContent.replace(/\s+/g, ' ').trim());
-  if (!/Rally \d+ s/.test(bar) || !/Hammer \d+ s/.test(bar) || !/Guard (\d+ s|waits)/.test(bar)) throw new Error(`the bar does not count down his acts: ${bar}`);
+  // (the bar is drawn anew every 150 ms: the Rally may have been called since it last was)
+  await page.waitForFunction(() => {
+    const bar = document.querySelector('#tdBar .td-hero-bar')?.textContent ?? '';
+    return /Rally\s+\d+ s/.test(bar) && /Hammer\s+\d+ s/.test(bar) && /Guard\s+(\d+ s|waits)/.test(bar);
+  }, null, { timeout: 5000 })
+    .catch(async () => { throw new Error(`the bar does not count down his acts: ${await page.evaluate(() => document.querySelector('#tdBar .td-hero-bar')?.textContent.replace(/\s+/g, ' ').trim())}`); });
   // the battle won: its stars kept and told as points for the Priest, the next battle open
   await page.evaluate(() => {
     const { G, submit, stepWorld } = window.NS3D, w = G.world, td = w.td;

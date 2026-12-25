@@ -95,6 +95,9 @@ export interface Heights {
    * a level or two below it, in the islet's own shadow: ground the enemy may fire up from at it,
    * one body with its islet, and not be answered. */
   exposed(def: Readonly<UnitDef>, x: number, y: number): boolean;
+  /** The world with no bridge in it, nor a unit's islet: sky they hang in, and sky they have closed
+   * off, reads as open sky (`openSky` in ai.ts). None on a level map. */
+  readonly unbridged?: WorldView;
 }
 
 /** How much of a gun's fire tells on a ground target `down` levels below it (above it, negative):
@@ -407,5 +410,20 @@ export function heightsOf(world: WorldView, me: number): Heights {
     return open;
   };
 
-  return { on: true, levelAt, cover, farthest, rise, rangeAt, sees, tells, exposed };
+  let open: WorldView | null = null;
+
+  const unbridged = (): WorldView => {
+    const terrain = Uint8Array.from(world.terrain, (t, i) => {
+      const islet = t === Terrain.Island && (world.entities.get(world.occupant[i] ?? 0) as Gun | undefined)?.islet;
+      return islet || t === Terrain.Bridge || t === Terrain.CrackedBridge || t === Terrain.HardBridge ? Terrain.Sky : t;
+    });
+    return Object.create(world, { terrain: { value: terrain } }) as WorldView;
+  };
+
+  return {
+    on: true, levelAt, cover, farthest, rise, rangeAt, sees, tells, exposed,
+    get unbridged() {
+      return open ??= unbridged();
+    },
+  };
 }
