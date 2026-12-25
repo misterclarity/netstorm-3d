@@ -2665,7 +2665,8 @@ SCENARIOS.cities = async () => {
   const from = await where();
   const seen = [];
   await page.keyboard.down('w');
-  for (let i = 0; i < 12; i++) { await page.waitForTimeout(250); seen.push(await where()); }
+  // for three seconds, and on a slow machine for up to twenty, until he is two cells on
+  for (let i = 0; i < 80 && (i < 12 || seen.at(-1).x < from.x + 2); i++) { await page.waitForTimeout(250); seen.push(await where()); }
   await page.keyboard.up('w');
   const line = await page.evaluate(() => document.getElementById('fpInfo')?.textContent ?? '');
   if (seen.at(-1).x <= from.x || seen.some((c) => c.blocked) || !/Next: /.test(line) || /build/.test(line)) throw new Error(`walked east through his eyes: ${JSON.stringify({ from, to: seen.at(-1), line })}`);
