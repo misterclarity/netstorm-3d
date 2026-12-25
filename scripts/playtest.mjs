@@ -2675,16 +2675,19 @@ SCENARIOS.cities = async () => {
   // stop that a slow machine sends late takes the place of the walk
   await page.waitForFunction(() => !window.NS3D.G.fp?.active, null, { timeout: 10000 });
   await page.waitForTimeout(800);
-  // to the Sun quarter's market: ticked
-  for (let tries = 0; tries < 2; tries++) {
+  // to the Sun quarter's market: ticked (when the goal list is next drawn, not at once)
+  for (let tries = 0; ; tries++) {
     await page.evaluate(() => window.NS3D.submit({ t: 'movePriest', x: 165, y: 127 }));
     await fastForward(page, 600);
-    if ((await where()).done === 1) break;
+    if (await page.waitForFunction(() => document.querySelectorAll('#goalList li.done').length === 1, null, { timeout: 10000 }).then(() => true, () => false)) break;
+    if (tries) throw new Error(`the Sun quarter's market, reached: ${JSON.stringify(await where())}`);
   }
-  await page.waitForFunction(() => document.querySelectorAll('#goalList li.done').length === 1, null, { timeout: 10000 })
-    .catch(async () => { throw new Error(`the Sun quarter's market, reached: ${JSON.stringify(await where())}`); });
-  // the night: the lamps lit, and told of
-  await page.evaluate(() => { window.NS3D.G.world.tick += 100 * window.NS3D.NS.TPS; });
+  // the night: the lamps lit, and told of. Gone to by the clock, half a minute into it: a fixed time
+  // on from here is the next morning, if he had to be sent twice
+  await page.evaluate(() => {
+    const { G, NS } = window.NS3D, w = G.world, cycle = NS.DAY_SECONDS + NS.NIGHT_SECONDS;
+    w.tick += Math.round(((NS.DAY_SECONDS + 30 - (w.clockSeconds() % cycle) + cycle) % cycle) * NS.TPS);
+  });
   await page.waitForFunction(() => document.getElementById('city').components['ns-city'].lamps.material.opacity > 0.5, null, { timeout: 15000 })
     .catch(() => { throw new Error('the lamps not lit at night'); });
   const night = await page.evaluate(() => [...document.querySelectorAll('#logList li')].some((li) => /Night falls over Concord/.test(li.textContent)));
